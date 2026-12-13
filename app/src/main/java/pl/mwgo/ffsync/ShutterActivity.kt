@@ -7,23 +7,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.location.Location
-import android.location.LocationManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Size
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.StringRes
@@ -31,18 +26,15 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import pl.mwgo.ffsync.databinding.ActivityShutterBinding
-import pl.mwgo.ffsync.databinding.ItemFilmBinding
-import pl.mwgo.ffsync.databinding.SheetFilmHintBinding
 import java.util.concurrent.Executors
 
 /**
  * The flagship home, and the screen the notification opens: the camera's
  * status, the way into the gallery with its newest photos, and a remote
  * shutter dial that, held down, holds the camera's shutter button down too.
- * The film suggestions, the Wi-Fi import and the settings are in the dock,
- * each the only way to its place on this screen.
+ * The pro shutter, the Wi-Fi import and the settings are in the dock, each the
+ * only way to its place on this screen; the hero card opens the GPS and clock.
  */
 class ShutterActivity : ScreenActivity() {
 
@@ -50,11 +42,8 @@ class ShutterActivity : ScreenActivity() {
     private var pressed = false
     /** Leaving the camera's Wi-Fi asked for while an import still runs: done once it stops. */
     private var disconnecting = false
-    private var hintFix: Location? = null
-    private var hintLocating: CancellationSignal? = null
-    private var hintSheet: BottomSheetDialog? = null
-    private var hintViews: SheetFilmHintBinding? = null
-    private var hintSubject = FilmHint.Subject.LANDSCAPE
+    private var proSheet: ProShutterSheet? = null
+    private var telemetrySheet: TelemetrySheet? = null
     /** Decodes the filmstrip off the main thread, one load at a time. */
     private val recentLoader = Executors.newSingleThreadExecutor { Thread(it, "home-recent") }
     private val main = Handler(Looper.getMainLooper())
@@ -81,9 +70,9 @@ class ShutterActivity : ScreenActivity() {
             }
             false
         }
-        // Talkback and switch access use a click: one photo.
+        // Talkback and switch access use a click: one photo, or the end of a running sequence.
         dial.setOnClickListener {
-            if (!pressed && it.isAccessibilityFocused) {
+            if (!pressed && it.isAccessibilityFocused && !stopRunningSequence(it)) {
                 CameraLinkService.instance?.run { shutter(true); shutter(false) }
             }
         }
@@ -107,7 +96,10 @@ class ShutterActivity : ScreenActivity() {
             true
         }
         binding.xappButton.setOnClickListener { FujifilmCamera.openXApp(this) }
-        binding.bottomDock.dockFilm.setOnClickListener { openHint() }
+        binding.bottomDock.dockProShutter.setOnClickListener { openProShutter() }
+        binding.deck.sequenceBar.setOnClickListener { openProShutter() }
+        binding.deck.sequenceStopButton.setOnClickListener { stopRunningSequence(it) }
+        binding.hero.root.setOnClickListener { openTelemetry() }
         // While on the camera's Wi-Fi it leaves it, stopping an import first.
         binding.bottomDock.dockSync.setOnClickListener {
             when {
@@ -160,6 +152,7 @@ class ShutterActivity : ScreenActivity() {
     override fun onResume() {
         super.onResume()
         CameraLinkService.onChange = { update() }
+        CameraLinkService.onSequenceChange = { showSequence() }
         CameraPhotos.onChange = { update() }
         CameraPhotos.onProgress = { showTransfer() }
         val prefs = Prefs(this)
@@ -179,18 +172,17 @@ class ShutterActivity : ScreenActivity() {
         if (FujifilmCamera.mayBeOnWifi(this)) runCatching { getSystemService(WifiManager::class.java)?.startScan() }
         update()
         loadRecent()
-        binding.root.post(hintTick)
     }
 
     override fun onPause() {
         super.onPause()
-        binding.root.removeCallbacks(hintTick)
-        hintLocating?.cancel()
-        hintLocating = null
-        hintSheet?.dismiss()
+        // The sheets are only views of the service; a run goes on without them.
+        proSheet?.dismiss()
+        telemetrySheet?.dismiss()
         runCatching { unregisterReceiver(wifiScanReceiver) }
         if (pressed) press(binding.deck.shutterButton, false)
         CameraLinkService.onChange = null
+        CameraLinkService.onSequenceChange = null
         CameraPhotos.onChange = null
         CameraPhotos.onProgress = null
     }
@@ -302,134 +294,65 @@ class ShutterActivity : ScreenActivity() {
         override fun onReceive(context: Context, intent: Intent) = update()
     }
 
-    // region Film hint
+    // region Pro shutter and telemetry
 
-    /** The light changes by the minute; a fresh place is asked for every few. */
-    private val hintTick = object : Runnable {
-        override fun run() {
-            locateForHint()
-            showHint()
-            binding.root.postDelayed(this, HINT_TICK_MS)
-        }
-    }
-
-    private fun Location.ageMs() = (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) / 1_000_000
-
-    @SuppressLint("MissingPermission")
-    private fun locateForHint() {
-        val manager = getSystemService(LocationManager::class.java) ?: return
-        if (!Permissions.hasForegroundLocation(this) || !manager.isLocationEnabled) return
-        val known = manager.allProviders
-            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
-            .maxByOrNull { it.elapsedRealtimeNanos }
-        if (known != null && known.elapsedRealtimeNanos > (hintFix?.elapsedRealtimeNanos ?: 0L)) hintFix = known
-        val stale = hintFix?.let { it.ageMs() > HINT_FRESH_MS } ?: true
-        if (!stale || hintLocating != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        val provider = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.hasProvider(LocationManager.FUSED_PROVIDER) ->
-                LocationManager.FUSED_PROVIDER
-            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            else -> LocationManager.GPS_PROVIDER
-        }
-        val signal = CancellationSignal().also { hintLocating = it }
-        manager.getCurrentLocation(provider, signal, mainExecutor) { fix ->
-            if (hintLocating === signal) hintLocating = null
-            if (fix != null) {
-                hintFix = fix
-                showHint()
-            }
-        }
-    }
-
-    /** The film sheet, on the subject chosen last; the subject is switched inside it. */
-    private fun openHint() {
-        val sheet = hintSheet ?: BottomSheetDialog(this).also { dialog ->
-            val views = SheetFilmHintBinding.inflate(layoutInflater)
-            dialog.setContentView(views.root)
-            dialog.setOnDismissListener {
-                hintSheet = null
-                hintViews = null
-            }
-            val subjects = mapOf(
-                views.subjectLandscape.id to FilmHint.Subject.LANDSCAPE,
-                views.subjectPortrait.id to FilmHint.Subject.PORTRAIT,
-                views.subjectStreet.id to FilmHint.Subject.STREET,
-                views.subjectDetail.id to FilmHint.Subject.DETAIL,
-                views.subjectIndoor.id to FilmHint.Subject.INDOOR,
-            )
-            subjects.entries.firstOrNull { it.value == hintSubject }?.let { views.subjects.check(it.key) }
-            views.subjects.setOnCheckedStateChangeListener { _, checked ->
-                subjects[checked.firstOrNull()]?.let {
-                    hintSubject = it
-                    showHint()
-                }
-            }
-            hintSheet = dialog
-            hintViews = views
-        }
-        showHint()
+    private fun openProShutter() {
+        val sheet = proSheet ?: ProShutterSheet(this) { proSheet = null }.also { proSheet = it }
         sheet.show()
     }
 
-    /** Fills the open sheet; with none open it only asks for what is missing, so the sheet opens complete. */
-    private fun showHint() {
-        val fix = hintFix
-        if (fix != null) {
-            val known = Surroundings.known(this, fix.latitude, fix.longitude)
-            if (known.place == null || known.cloudCover == null) {
-                Surroundings.lookUp(this, fix.latitude, fix.longitude) { if (!isFinishing && !isDestroyed) showHint() }
-            }
-        }
-        val sheet = hintViews ?: return
-        val parts = listOf(sheet.tip, sheet.film.root, sheet.orLabel, sheet.alternative.root, sheet.placeButton)
-        if (fix == null) {
-            sheet.conditions.text = getString(R.string.film_hint_no_location)
-            parts.forEach { it.visibility = View.GONE }
+    private fun openTelemetry() {
+        val sheet = telemetrySheet ?: TelemetrySheet(this) { telemetrySheet = null }.also { telemetrySheet = it }
+        sheet.show()
+    }
+
+    /** Stops a running sequence with a firm buzz, so the dial and a run never fight; false when none runs. */
+    private fun stopRunningSequence(view: View): Boolean {
+        val service = CameraLinkService.instance ?: return false
+        if (service.sequenceState !is ShutterSequence.State.Running) return false
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        service.stopSequence()
+        Toast.makeText(this, R.string.pro_emergency_stopped, Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    /** The deck's live bar, the dock's badge and the open sheet, from the service's run. */
+    private fun showSequence() {
+        val state = CameraLinkService.currentSequenceState() as? ShutterSequence.State.Running
+        val dockLabel = binding.bottomDock.dockShutterLabel
+        val bar = binding.deck.sequenceBar
+        bar.visibility = if (state != null) View.VISIBLE else View.GONE
+        if (state == null) {
+            dockLabel.setText(R.string.dock_pro_shutter)
+            dockLabel.setTextColor(ContextCompat.getColor(this, R.color.studio_text_primary))
+            proSheet?.refresh()
             return
         }
-        parts.forEach { it.visibility = View.VISIBLE }
-        val light = FilmHint.light(Sun.elevation(System.currentTimeMillis(), fix.latitude, fix.longitude))
-        val known = Surroundings.known(this, fix.latitude, fix.longitude)
-        val cell = Surroundings.cell(fix.latitude, fix.longitude)
-        val place = placeOverride?.takeIf { it.first == cell }?.second ?: known.place
-        val sky = FilmHint.sky(known.cloudCover)
-        val choice = FilmHint.suggest(hintSubject, place, light, sky)
-        val indoor = hintSubject == FilmHint.Subject.INDOOR
-        val shown = if (indoor) listOf(light.label) else listOfNotNull(place?.label ?: R.string.place_unknown, light.label, sky?.label)
-        sheet.conditions.text = shown
-            .joinToString(" · ") { getString(it) }
-            .replaceFirstChar { it.uppercase() }
-        sheet.tip.text = getString(FilmHint.tip(hintSubject, light, sky))
-        showFilm(sheet.film, choice.film)
-        showFilm(sheet.alternative, choice.alternative)
-        sheet.placeButton.text = place?.let { getString(R.string.film_hint_place, getString(it.label)) }
-            ?: getString(R.string.film_hint_place_unknown)
-        sheet.placeButton.setOnClickListener { choosePlace(it) }
-        if (indoor) sheet.placeButton.visibility = View.GONE
-    }
-
-    private fun showFilm(row: ItemFilmBinding, film: FilmHint.Film) {
-        row.badge.setImageDrawable(FilmBoxDrawable(film))
-        row.name.text = film.title
-        row.look.text = getString(film.look)
-    }
-
-    /** The surroundings recognised wrongly are put right for this spot. */
-    private fun choosePlace(anchor: View) {
-        val fix = hintFix ?: return
-        val cell = Surroundings.cell(fix.latitude, fix.longitude)
-        val recognised = Surroundings.known(this, fix.latitude, fix.longitude).place
-        val menu = PopupMenu(this, anchor)
-        menu.menu.add(0, 0, 0, getString(R.string.place_auto, getString(recognised?.label ?: R.string.place_unknown)))
-        FilmHint.Place.entries.forEach { place ->
-            menu.menu.add(0, place.ordinal + 1, 0, getString(place.label).replaceFirstChar { it.uppercase() })
+        val plan = state.plan
+        val clock = NdCalculator.formatClock(state.remainingMs)
+        val held = state.shutterHeld && plan.holdMs > ShutterSequence.TAP_MS
+        val count = if (plan.shotCount > 0) "${state.shotIndex}/${plan.shotCount}" else getString(R.string.pro_shot_nth, state.shotIndex)
+        val elapsed = NdCalculator.formatClock(state.phaseTotalMs - state.remainingMs, ceil = false)
+        binding.deck.sequenceTimerText.text = when {
+            plan.mode == ShutterSequence.Mode.INTERVAL -> getString(R.string.pro_bar_interval, count, clock)
+            state.phase == ShutterSequence.Phase.COUNTDOWN && plan.mode == ShutterSequence.Mode.SELF_TIMER ->
+                getString(R.string.pro_bar_countdown, clock)
+            state.phase == ShutterSequence.Phase.COUNTDOWN -> getString(R.string.pro_bar_predelay, clock)
+            plan.mode == ShutterSequence.Mode.BULB ->
+                getString(R.string.pro_bar_bulb, elapsed, NdCalculator.formatClock(state.phaseTotalMs))
+            else -> getString(R.string.pro_notify_firing)
         }
-        menu.setOnMenuItemClickListener { item ->
-            placeOverride = FilmHint.Place.entries.getOrNull(item.itemId - 1)?.let { cell to it }
-            showHint()
-            true
+        dockLabel.text = when {
+            plan.mode == ShutterSequence.Mode.INTERVAL -> count
+            plan.mode == ShutterSequence.Mode.BULB && state.phase == ShutterSequence.Phase.EXPOSING ->
+                getString(R.string.pro_badge_bulb, elapsed)
+            else -> clock
         }
-        menu.show()
+        // Crimson while the shutter is held open, emerald while waiting.
+        val live = ContextCompat.getColor(this, if (held) R.color.studio_crimson else R.color.studio_emerald)
+        dockLabel.setTextColor(live)
+        binding.deck.sequenceDot.backgroundTintList = android.content.res.ColorStateList.valueOf(live)
+        proSheet?.refresh()
     }
 
     // endregion
@@ -461,6 +384,7 @@ class ShutterActivity : ScreenActivity() {
     }
 
     private fun press(view: View, down: Boolean) {
+        if (down && stopRunningSequence(view)) return
         if (down && CameraPhotos.active) return
         val link = CameraLinkService.instance?.takeIf { it.ready } ?: return
         if (down == pressed) return
@@ -486,7 +410,9 @@ class ShutterActivity : ScreenActivity() {
         // On its Wi-Fi the camera takes no shutter.
         val joined = CameraPhotos.active
         val shutter = binding.deck.shutterButton
-        shutter.isEnabled = ready && !joined
+        val sequenceRunning = CameraLinkService.currentSequenceState() is ShutterSequence.State.Running
+        // A running sequence keeps the dial live: touched, it stops the run.
+        shutter.isEnabled = (ready && !joined) || sequenceRunning
         // Still the machined dial when out of reach, only dimmed.
         shutter.alpha = if (shutter.isEnabled) 1f else DIAL_DISABLED_ALPHA
         val (availability, availabilityColor) = when {
@@ -526,6 +452,8 @@ class ShutterActivity : ScreenActivity() {
             if (prefs.cameraDeleteAllowed) R.string.chip_studio_delete else R.string.chip_studio_protect,
             !prefs.cameraDeleteAllowed,
         )
+        showSequence()
+        telemetrySheet?.refresh()
     }
 
     /** A studio pill, lit emerald when [on]; otherwise muted, its text in [color]. */
@@ -595,7 +523,6 @@ class ShutterActivity : ScreenActivity() {
         const val EXTRA_CONNECT = "connect"
         /** Opened for the shutter itself, from the gallery: never sent on to the gallery. */
         const val EXTRA_SHUTTER = "shutter"
-        private const val HINT_TICK_MS = 60_000L
         private const val DIAL_DISABLED_ALPHA = 0.45f
         private const val DOCK_OFFLINE_ALPHA = 0.48f
         private const val PRESSED_SCALE = 0.92f
@@ -606,8 +533,5 @@ class ShutterActivity : ScreenActivity() {
         private const val RECENT_TRIES = 12
         private const val RECENT_THUMB_PX = 220
         private const val RECENT_GAP_DP = 4
-        private const val HINT_FRESH_MS = 5 * 60_000L
-        /** The surroundings set by hand, for the spot they were set at. */
-        private var placeOverride: Pair<String, FilmHint.Place>? = null
     }
 }

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
     Module C: the machined shutter dial. Held, it holds the camera's shutter
-    button down too; faded while Bluetooth does not reach the camera.
+    button down too; faded while Bluetooth does not reach the camera. While a
+    pro shutter run goes on, its live bar sits below, and the dial stops it.
 -->
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
@@ -12,59 +13,118 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:padding="18dp">
 
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:paddingEnd="14dp">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:text="@string/photos_nav_shutter"
-                android:textColor="@color/studio_text_primary"
-                android:textSize="18sp"
-                android:textStyle="bold" />
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:paddingEnd="14dp">
 
-            <TextView
-                android:id="@+id/shutterAvailability"
-                style="@style/StudioChip"
-                android:layout_marginTop="8dp"
-                android:layout_marginEnd="0dp"
-                android:fontFamily="sans-serif"
-                android:letterSpacing="0"
-                android:paddingHorizontal="10dp"
-                android:textSize="11sp"
-                tools:text="@string/status_bluetooth" />
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/photos_nav_shutter"
+                    android:textColor="@color/studio_text_primary"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:lineSpacingExtra="3dp"
-                android:text="@string/shutter_studio_hint"
-                android:textColor="@color/studio_text_secondary"
-                android:textSize="12sp" />
+                <TextView
+                    android:id="@+id/shutterAvailability"
+                    style="@style/StudioChip"
+                    android:layout_marginTop="8dp"
+                    android:layout_marginEnd="0dp"
+                    android:fontFamily="sans-serif"
+                    android:letterSpacing="0"
+                    android:paddingHorizontal="10dp"
+                    android:textSize="11sp"
+                    tools:text="@string/status_bluetooth" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:lineSpacingExtra="3dp"
+                    android:text="@string/shutter_studio_hint"
+                    android:textColor="@color/studio_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <FrameLayout
+                android:layout_width="124dp"
+                android:layout_height="124dp">
+
+                <ImageView
+                    android:id="@+id/shutterButton"
+                    android:layout_width="124dp"
+                    android:layout_height="124dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/shutter_button"
+                    android:focusable="true"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/art_shutter_dial" />
+            </FrameLayout>
         </LinearLayout>
 
-        <FrameLayout
-            android:layout_width="124dp"
-            android:layout_height="124dp">
+        <LinearLayout
+            android:id="@+id/sequenceBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_studio_inset"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="6dp"
+            android:visibility="gone"
+            tools:visibility="visible">
 
-            <ImageView
-                android:id="@+id/shutterButton"
-                android:layout_width="124dp"
-                android:layout_height="124dp"
+            <View
+                android:id="@+id/sequenceDot"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:background="@drawable/bg_studio_live_dot" />
+
+            <TextView
+                android:id="@+id/sequenceTimerText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:textColor="@color/studio_text_primary"
+                android:textSize="13sp"
+                tools:text="B 门曝光 · 00:42 / 01:00" />
+
+            <TextView
+                android:id="@+id/sequenceStopButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_studio_pill_crimson"
                 android:clickable="true"
-                android:contentDescription="@string/shutter_button"
                 android:focusable="true"
-                android:scaleType="fitCenter"
-                android:src="@drawable/art_shutter_dial" />
-        </FrameLayout>
+                android:gravity="center"
+                android:minWidth="64dp"
+                android:paddingHorizontal="14dp"
+                android:text="@string/pro_stop"
+                android:textColor="@color/studio_crimson"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

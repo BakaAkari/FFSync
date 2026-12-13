@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The home screen's bottom dock, one entry each: the film suggestions, the
-    Wi-Fi import with its progress, and the camera settings. The navigation
+    The home screen's bottom dock, one entry each: the pro shutter (self-timer,
+    bulb, timelapse), the Wi-Fi import with its progress, and the camera settings. The navigation
     bar's inset is added to the bottom padding from the code.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -16,18 +16,22 @@
     android:paddingBottom="4dp">
 
     <LinearLayout
-        android:id="@+id/dockFilm"
-        style="@style/StudioDockItem">
+        android:id="@+id/dockProShutter"
+        style="@style/StudioDockItem"
+        android:contentDescription="@string/pro_title">
 
         <ImageView
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:importantForAccessibility="no"
-            android:src="@drawable/art_icon_film" />
+            android:src="@drawable/art_icon_timer" />
 
+        <!-- The live clock or frame count, in its colour, while a run goes on. -->
         <TextView
+            android:id="@+id/dockShutterLabel"
             style="@style/StudioDockLabel"
-            android:text="@string/dock_film" />
+            android:fontFeatureSettings="tnum"
+            android:text="@string/dock_pro_shutter" />
     </LinearLayout>
 
     <LinearLayout

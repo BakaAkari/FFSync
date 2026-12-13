@@ -3,6 +3,7 @@
     Module A: the camera itself, rim-lit on the right, with its live status on
     the left and its telemetry pills along the bottom. The Wi-Fi offer sits
     under the picture, only while the camera's Wi-Fi is in range unreached.
+    Tapped, the card opens the GPS and clock telemetry.
 -->
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -10,6 +11,8 @@
     style="@style/StudioCard"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:clickable="true"
+    android:focusable="true"
     app:cardBackgroundColor="@color/studio_surface_hero"
     app:cardCornerRadius="22dp">
 
@@ -85,6 +88,15 @@
                         tools:text="@string/studio_detail_ready" />
                 </LinearLayout>
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/telemetryHint"
+                style="@style/StudioChip"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="14dp"
+                android:layout_marginEnd="14dp"
+                android:importantForAccessibility="no"
+                android:text="@string/hero_telemetry_hint" />
 
             <HorizontalScrollView
                 android:layout_width="match_parent"

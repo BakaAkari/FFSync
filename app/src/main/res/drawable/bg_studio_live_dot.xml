@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The small dot in front of a live readout; tinted from the code. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="@color/studio_crimson" />
+    <size android:width="8dp" android:height="8dp" />
+</shape>

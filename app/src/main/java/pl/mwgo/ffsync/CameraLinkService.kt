@@ -18,6 +18,8 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import java.text.DateFormat
 import java.util.Date
@@ -54,6 +56,8 @@ class CameraLinkService : Service() {
     /** Coming back after the link dropped, see [lost]; cancelled by [wakeNow]. */
     private val reconnectLink = Runnable { if (gatt == null) connect() }
     private var inForeground = false
+    /** A sync asked for by hand still waiting for its location fix. */
+    private var syncingNow = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -98,8 +102,115 @@ class CameraLinkService : Service() {
         steps.forEach { step -> enqueue { write(target, FujifilmGeo.shutter(step)) } }
     }
 
+    // region Pro shutter: self-timer, bulb and intervalometer
+
+    /** Tags the sequence's callbacks on [main], so they go without touching the link's own. */
+    private val sequenceToken = Any()
+    private val sequenceTimer = object : ShutterSequence.Timer {
+        override fun now() = SystemClock.uptimeMillis()
+        override fun schedule(delayMs: Long, task: () -> Unit) {
+            main.postAtTime(task, sequenceToken, SystemClock.uptimeMillis() + delayMs)
+        }
+        override fun cancelAll() = main.removeCallbacksAndMessages(sequenceToken)
+    }
+    private val sequence = ShutterSequence.Driver(
+        sequenceTimer,
+        shutter = { pressed -> if (ready) shutter(pressed) },
+        gate = {
+            when {
+                CameraPhotos.active -> ShutterSequence.FinishReason.WIFI_ACTIVE
+                !ready -> ShutterSequence.FinishReason.DISCONNECTED
+                else -> null
+            }
+        },
+        onChange = { sequenceChanged(it) },
+    )
+    private var sequenceLock: PowerManager.WakeLock? = null
+    /** The notification and the screen follow a running sequence once a second. */
+    private val sequenceTick = object : Runnable {
+        override fun run() {
+            if (!sequence.running) return
+            startForegroundCompat(status())
+            onSequenceChange?.invoke()
+            main.postDelayed(this, SEQUENCE_TICK_MS)
+        }
+    }
+
+    val sequenceState: ShutterSequence.State get() = sequence.state
+
+    /**
+     * Runs [plan] here rather than in a screen, so it goes on with the screen off
+     * or turned. False while the shutter cannot reach the camera.
+     */
+    fun startSequence(plan: ShutterSequence.Plan): Boolean {
+        if (!ready || CameraPhotos.active) return false
+        stopSequence()
+        val timeout = ((plan.sanitized().estimatedTotalMs() ?: MAX_SEQUENCE_LOCK_MS) + 60_000L).coerceAtMost(MAX_SEQUENCE_LOCK_MS)
+        sequenceLock = runCatching {
+            getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FFSync:ProShutter")
+                ?.apply { setReferenceCounted(false); acquire(timeout) }
+        }.onFailure { Log.w(Prefs.TAG, "No wake lock for the sequence", it) }.getOrNull()
+        Diagnostics.note("Pro shutter ${plan.mode} started")
+        sequence.start(plan)
+        return true
+    }
+
+    /** Lets go of a held shutter at once; [reason] is what the finished run reports. */
+    fun stopSequence(reason: ShutterSequence.FinishReason = ShutterSequence.FinishReason.USER_STOPPED) {
+        if (sequence.running) sequence.stop(reason)
+    }
+
+    /** Forgets the last run's summary, so the screens show the plan again. */
+    fun clearSequenceResult() {
+        sequence.reset()
+        onSequenceChange?.invoke()
+    }
+
+    private fun sequenceChanged(state: ShutterSequence.State) {
+        main.removeCallbacks(sequenceTick)
+        if (state is ShutterSequence.State.Running) {
+            main.postDelayed(sequenceTick, SEQUENCE_TICK_MS)
+        } else {
+            sequenceLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+            sequenceLock = null
+            if (state is ShutterSequence.State.Finished) {
+                Diagnostics.note("Pro shutter ${state.mode} finished: ${state.reason}, ${state.shotsCompleted} shot(s)")
+            }
+        }
+        if (inForeground) startForegroundCompat(status())
+        onSequenceChange?.invoke()
+    }
+
+    private fun sequenceStatus(state: ShutterSequence.State.Running): String {
+        val clock = NdCalculator.formatClock(state.remainingMs)
+        val plan = state.plan
+        val count = if (plan.shotCount > 0) "${state.shotIndex}/${plan.shotCount}" else getString(R.string.pro_shot_nth, state.shotIndex)
+        return when (state.phase) {
+            ShutterSequence.Phase.COUNTDOWN -> when (plan.mode) {
+                ShutterSequence.Mode.SELF_TIMER -> getString(R.string.pro_notify_countdown, clock)
+                else -> getString(R.string.pro_notify_predelay, clock)
+            }
+            ShutterSequence.Phase.EXPOSING -> when (plan.mode) {
+                ShutterSequence.Mode.SELF_TIMER -> getString(R.string.pro_notify_firing)
+                ShutterSequence.Mode.BULB -> getString(
+                    R.string.pro_notify_bulb,
+                    NdCalculator.formatClock(state.phaseTotalMs - state.remainingMs, ceil = false),
+                    NdCalculator.formatClock(state.phaseTotalMs),
+                )
+                ShutterSequence.Mode.INTERVAL -> getString(R.string.pro_notify_interval_exposing, count)
+            }
+            ShutterSequence.Phase.INTERVAL_WAIT -> getString(
+                R.string.pro_notify_interval_wait, count, NdCalculator.formatExposure(((state.remainingMs + 999) / 1000).toInt()),
+            )
+        }
+    }
+
+    // endregion
+
 
     override fun onDestroy() {
+        // Before the link goes: a held bulb is let go while the camera still hears it.
+        stopSequence(if (ready) ShutterSequence.FinishReason.USER_STOPPED else ShutterSequence.FinishReason.DISCONNECTED)
         runCatching { getSystemService(LocationManager::class.java)?.removeUpdates(passive) }
         // Whoever waits for the Wi-Fi hears no now, not never.
         finishWifi(null)
@@ -321,10 +432,24 @@ class CameraLinkService : Service() {
      * the phone's last known place goes first if it is recent: a camera just
      * switched on would otherwise put its first photos where it was last told.
      */
-    private fun sync() {
+    private fun sync(onDone: (() -> Unit)? = null) {
         main.removeCallbacks(tick)
-        if (!connected) return
+        if (!connected) {
+            syncingNow = false
+            onDone?.invoke()
+            return
+        }
         sendTime()
+        if (!prefs.cameraGeoEnabled) {
+            // The clock alone, asked for by hand: no location and no next round.
+            lastSync = System.currentTimeMillis()
+            lastSyncHadLocation = false
+            syncingNow = false
+            startForegroundCompat(status())
+            onChange?.invoke()
+            onDone?.invoke()
+            return
+        }
         // Without a location the camera goes on stamping its photos with the last one it was told.
         val reason = blocked()
         if (reason != null && reason != blocked) GeoLog.add(this, "No location for the camera: ${reason.log}")
@@ -338,9 +463,50 @@ class CameraLinkService : Service() {
             }
             lastSync = System.currentTimeMillis()
             lastSyncHadLocation = fix != null
+            syncingNow = false
             startForegroundCompat(status())
+            onChange?.invoke()
+            onDone?.invoke()
         }
         main.postDelayed(tick, prefs.cameraGeoInterval * 1000L)
+    }
+
+    /** What the telemetry sheet shows: the clock and location last given to the camera. */
+    data class Telemetry(
+        val connected: Boolean,
+        val ready: Boolean,
+        val syncing: Boolean,
+        val lastSyncMs: Long,
+        val lastSyncHadLocation: Boolean,
+        val lastFix: Location?,
+        val blockedMessageRes: Int?,
+        val geoEnabled: Boolean,
+    )
+
+    fun telemetry(): Telemetry {
+        val geo = prefs.cameraGeoEnabled
+        return Telemetry(
+            connected, ready, syncingNow, lastSync, lastSyncHadLocation, lastFix,
+            if (geo) blocked()?.short else null, geo,
+        )
+    }
+
+    /**
+     * A round of time, and location when it is on, sent at once by hand; the
+     * regular rounds go on from it. Without the link it is woken instead.
+     */
+    fun syncNow(onDone: (() -> Unit)? = null) {
+        main.post {
+            if (!connected) {
+                wakeNow()
+                onDone?.invoke()
+                return@post
+            }
+            syncingNow = true
+            onChange?.invoke()
+            GeoLog.add(this, "Time and location sent by hand")
+            sync(onDone)
+        }
     }
 
     private fun sendTime() {
@@ -388,10 +554,10 @@ class CameraLinkService : Service() {
         sendLocation(known)
     }
 
-    private enum class Blocked(val log: String, val status: Int) {
-        DENIED("location not allowed", R.string.camera_sync_location_denied),
-        NOT_ALWAYS("location allowed only while the app is in use", R.string.camera_sync_location_not_always),
-        OFF("location turned off in the phone", R.string.camera_sync_location_off),
+    private enum class Blocked(val log: String, val status: Int, val short: Int) {
+        DENIED("location not allowed", R.string.camera_sync_location_denied, R.string.telemetry_blocked_denied),
+        NOT_ALWAYS("location allowed only while the app is in use", R.string.camera_sync_location_not_always, R.string.telemetry_blocked_not_always),
+        OFF("location turned off in the phone", R.string.camera_sync_location_off, R.string.telemetry_blocked_off),
     }
 
     private fun blocked(): Blocked? = when {
@@ -469,6 +635,9 @@ class CameraLinkService : Service() {
         if (connected) GeoLog.add(this, "Lost ${prefs.cameraName}, status $status")
         val wasConnected = connected
         connected = false
+        // The camera is gone: a held bulb cannot be let go from here any more.
+        if (sequence.running) sequence.stop(ShutterSequence.FinishReason.DISCONNECTED)
+        syncingNow = false
         blocked = null
         finishWifi(null)
         onChange?.invoke()
@@ -581,6 +750,7 @@ class CameraLinkService : Service() {
     // endregion
 
     private fun status(): String {
+        (sequence.state as? ShutterSequence.State.Running)?.let { return sequenceStatus(it) }
         CameraPhotos.importing?.let { (done, total) ->
             val progress = CameraPhotos.progress ?: return getString(R.string.photos_downloading, done + 1, total)
             return getString(R.string.photos_downloading_detail, done + 1, total, CameraTransfer.describe(progress))
@@ -646,6 +816,9 @@ class CameraLinkService : Service() {
         private const val WIFI_RETRY_MS = 1_500L
         /** Android drops notification updates sent faster than a few a second. */
         private const val PROGRESS_NOTIFY_MS = 1_000L
+        private const val SEQUENCE_TICK_MS = 1_000L
+        /** The longest a pro shutter run keeps the phone awake, an endless timelapse included. */
+        private const val MAX_SEQUENCE_LOCK_MS = 4 * 3_600_000L
 
         @Volatile
         var running = false
@@ -657,6 +830,12 @@ class CameraLinkService : Service() {
 
         /** Called on the main thread when the link comes up or goes down. */
         var onChange: (() -> Unit)? = null
+
+        /** Called on the main thread as a pro shutter run moves on, at least once a second while it runs. */
+        var onSequenceChange: (() -> Unit)? = null
+
+        /** Idle without the service. */
+        fun currentSequenceState(): ShutterSequence.State = instance?.sequenceState ?: ShutterSequence.State.Idle
 
         /** False when Android does not let it start from the background, see FujifilmCamera.hasCompanion. */
         fun start(context: Context): Boolean =

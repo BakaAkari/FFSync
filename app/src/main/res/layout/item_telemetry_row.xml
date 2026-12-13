@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One telemetry reading: a caption, the value in monospace and a line of detail. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="12dp"
+    android:background="@drawable/bg_studio_panel"
+    android:orientation="vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingVertical="14dp">
+
+    <TextView
+        android:id="@+id/rowLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:fontFamily="monospace"
+        android:letterSpacing="0.08"
+        android:textAllCaps="true"
+        android:textColor="@color/studio_emerald"
+        android:textSize="11sp"
+        tools:text="@string/telemetry_gps" />
+
+    <TextView
+        android:id="@+id/rowValue"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:fontFamily="monospace"
+        android:fontFeatureSettings="tnum"
+        android:textColor="@color/studio_text_primary"
+        android:textIsSelectable="true"
+        android:textSize="17sp"
+        android:textStyle="bold"
+        tools:text="31.23041, 121.47370" />
+
+    <TextView
+        android:id="@+id/rowDetail"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:fontFamily="monospace"
+        android:fontFeatureSettings="tnum"
+        android:textColor="@color/studio_text_secondary"
+        android:textSize="12sp"
+        tools:text="±5 m · GPS" />
+</LinearLayout>

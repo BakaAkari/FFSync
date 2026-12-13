@@ -84,6 +84,67 @@
         <item name="android:textSize">11sp</item>
     </style>
 
+    <!-- The studio's bottom sheets: the hero's near-black from the first frame, never a white flash. -->
+    <style name="ThemeOverlay.FFSync.StudioSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.FFSync.StudioSheet</item>
+        <item name="android:navigationBarColor">@color/studio_surface_hero</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Widget.FFSync.StudioSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/studio_surface_hero</item>
+    </style>
+
+    <!-- A monospace caption over a sheet's group of controls. -->
+    <style name="StudioSheetLabel" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:letterSpacing">0.08</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:textColor">@color/studio_text_secondary</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+
+    <!-- A horizontal row of equal-width preset pills, filled from the code. -->
+    <style name="StudioPresetRow" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+    </style>
+
+    <!-- One of a sheet's equal-width mode tabs; lit from the code. -->
+    <style name="StudioModeTab" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:background">@android:color/transparent</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/studio_text_secondary</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- A preset pill in a preset row, made from the code. -->
+    <style name="StudioPreset" parent="">
+        <item name="android:background">@drawable/bg_studio_pill</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:paddingHorizontal">4dp</item>
+        <item name="android:textColor">@color/studio_text_primary</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
     <!-- The film on black, edge to edge. -->
     <style name="Theme.FFSync.Player" parent="Theme.FFSync">
         <item name="android:windowBackground">@android:color/black</item>

@@ -99,6 +99,52 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_MEDIA_READ_ASKED, false)
         set(value) = prefs.edit().putBoolean(KEY_MEDIA_READ_ASKED, value).apply()
 
+    // region Pro shutter, as last set up
+
+    var proMode: ShutterSequence.Mode
+        get() = prefs.getString(KEY_PRO_MODE, null)
+            ?.let { name -> ShutterSequence.Mode.entries.firstOrNull { it.name == name } }
+            ?: ShutterSequence.Mode.BULB
+        set(value) = prefs.edit().putString(KEY_PRO_MODE, value.name).apply()
+
+    var proDelay: Int
+        get() = prefs.getInt(KEY_PRO_DELAY, ShutterSequence.DEFAULT_SELF_TIMER_SEC)
+        set(value) = prefs.edit().putInt(KEY_PRO_DELAY, value).apply()
+
+    /** The bulb's pre-delay, 0 for none. */
+    var proBulbDelay: Int
+        get() = prefs.getInt(KEY_PRO_BULB_DELAY, 2)
+        set(value) = prefs.edit().putInt(KEY_PRO_BULB_DELAY, value).apply()
+
+    var proBulbSec: Int
+        get() = prefs.getInt(KEY_PRO_BULB_SEC, 30)
+        set(value) = prefs.edit().putInt(KEY_PRO_BULB_SEC, value).apply()
+
+    var proIntervalSec: Int
+        get() = prefs.getInt(KEY_PRO_INTERVAL_SEC, 5)
+        set(value) = prefs.edit().putInt(KEY_PRO_INTERVAL_SEC, value).apply()
+
+    /** 0 is endless. */
+    var proShotCount: Int
+        get() = prefs.getInt(KEY_PRO_SHOT_COUNT, 30)
+        set(value) = prefs.edit().putInt(KEY_PRO_SHOT_COUNT, value).apply()
+
+    /** A timelapse frame's bulb time, 0 for the camera's own shutter speed. */
+    var proIntervalBulbSec: Int
+        get() = prefs.getInt(KEY_PRO_INTERVAL_BULB_SEC, 0)
+        set(value) = prefs.edit().putInt(KEY_PRO_INTERVAL_BULB_SEC, value).apply()
+
+    /** The ND calculator's metered speed and filter, as indices into [NdCalculator]'s tables. */
+    var proNdBase: Int
+        get() = prefs.getInt(KEY_PRO_ND_BASE, 5)
+        set(value) = prefs.edit().putInt(KEY_PRO_ND_BASE, value).apply()
+
+    var proNdStop: Int
+        get() = prefs.getInt(KEY_PRO_ND_STOP, 2)
+        set(value) = prefs.edit().putInt(KEY_PRO_ND_STOP, value).apply()
+
+    // endregion
+
     companion object {
         const val TAG = "FFSync"
 
@@ -146,5 +192,14 @@ class Prefs(context: Context) {
         private const val KEY_GALLERY_TOP = "galleryTop"
         private const val KEY_GALLERY_TOP_OFFSET = "galleryTopOffset"
         private const val KEY_GALLERY_TOP_DAY = "galleryTopDay"
+        private const val KEY_PRO_MODE = "proMode"
+        private const val KEY_PRO_DELAY = "proDelay"
+        private const val KEY_PRO_BULB_DELAY = "proBulbDelay"
+        private const val KEY_PRO_BULB_SEC = "proBulbSec"
+        private const val KEY_PRO_INTERVAL_SEC = "proIntervalSec"
+        private const val KEY_PRO_SHOT_COUNT = "proShotCount"
+        private const val KEY_PRO_INTERVAL_BULB_SEC = "proIntervalBulbSec"
+        private const val KEY_PRO_ND_BASE = "proNdBase"
+        private const val KEY_PRO_ND_STOP = "proNdStop"
     }
 }
