@@ -30,9 +30,11 @@ import java.util.Locale
 object CameraPhotos {
 
     /** A picture on the camera, in this phone's gallery, or both. */
-    data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?) {
+    data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?, val size: Long = 0) {
         val isVideo: Boolean get() = FujiPtp.isVideoName(filename)
         val isRaw: Boolean get() = FujiPtp.isRawName(filename)
+        /** A copy saved by the editor, see [addEdit]. */
+        val isEdit: Boolean get() = key.startsWith(EDIT_PREFIX)
     }
 
     sealed class State {
@@ -337,10 +339,11 @@ object CameraPhotos {
         var handles = FujiPtp.parseHandles(raw)
         Diagnostics.note("Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
         if (handles.isEmpty() && count > 0) handles = (1..count).toList()
+        val reader = CameraListing.Reader(Prefs(context).cameraFastList, off = Diagnostics::note)
         val info = { handle: Int ->
             if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
             try {
-                session.objectInfo(handle)
+                reader.read(handle, session::objectInfoFast, session::objectInfo)
             } catch (error: FujiPtp.PtpException) {
                 Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
                 null
@@ -366,6 +369,7 @@ object CameraPhotos {
             }
             info(handle)?.let { handle to it }
         }.toMap()
+        Diagnostics.note("Asked the camera about ${checked.size + unread.size} pictures: ${reader.summary()}")
         val answered = known + checked.mapNotNull { (handle, it) -> it?.let { handle to it } } + read
         val all = handles.mapNotNull { answered[it] }
         CameraListing.save(context, address, all)
@@ -463,8 +467,7 @@ object CameraPhotos {
 
     private class Copy(val uri: Uri, val name: String, val taken: Long)
 
-    /** "DSCF2255" of "DSCF2255.JPG", "DSCF2255(1).jpg" or "DSCF2255_edited.jpg". */
-    internal fun stem(name: String): String = name.uppercase(Locale.US).takeWhile { it.isLetterOrDigit() }
+    private fun stem(name: String): String = CameraListing.stem(name)
 
     /** Whether a picture on the camera can be fetched now, without waiting on a camera that is off. */
     val reachable: Boolean
@@ -689,7 +692,7 @@ object CameraPhotos {
         val listed = if (state is State.Ready) {
             cameraPhotos.map { info ->
                 val key = key(address, info)
-                Photo(key, info.handle, info.filename, taken(info.captureDate), store.uri(key))
+                Photo(key, info.handle, info.filename, taken(info.captureDate), store.uri(key), info.size)
             }
         } else {
             remembered(context).map { it.copy(uri = store.uri(it.key)) }
@@ -711,22 +714,71 @@ object CameraPhotos {
      */
     fun importNew(context: Context, previewsFirst: Boolean = false, done: (imported: Int, stopped: Boolean) -> Unit) {
         val app = context.applicationContext
+        enqueue(app, previewsFirst, leave = true, done) { onCamera ->
+            val deletedHere = History(app).skipped()
+            onCamera.filter { it.uri == null && it.key !in deletedHere }.map { it.key }
+        }
+    }
+
+    /**
+     * Imports the pictures of [keys] still only on the camera, in that order,
+     * as [importNew] does: one after the other, carried on over a dropped
+     * link, with progress, and stopped by [stopImport]. The camera's Wi-Fi
+     * is left at rest after, not at once, as the gallery is still open.
+     */
+    fun importKeys(context: Context, keys: List<String>, done: (imported: Int, stopped: Boolean) -> Unit) {
+        enqueue(context.applicationContext, previewsFirst = false, leave = false, done) { onCamera ->
+            CameraTransfer.pending(keys, onCamera.filter { it.uri == null }.map { it.key }.toSet())
+        }
+    }
+
+    /**
+     * One import at a time: what is asked for while one runs joins its end,
+     * and is told when it is over. [choose] picks the keys from the pictures
+     * on the camera once the session is open, as only then are they known.
+     */
+    private fun enqueue(
+        app: Context,
+        previewsFirst: Boolean,
+        leave: Boolean,
+        done: (Int, Boolean) -> Unit,
+        choose: (List<Photo>) -> List<String>,
+    ) {
+        importDone += done
+        batch?.let { run ->
+            run.add(choose(photos(app).filter { it.handle != null }))
+            run.leave = run.leave && leave
+            changed()
+            return
+        }
+        choosers += choose
+        // Still joining the camera's Wi-Fi for an import asked for before: this one is taken in with it.
+        if (downloading) {
+            leaveAfter = leaveAfter && leave
+            return
+        }
         stopping = false
         downloading = true
-        importDone = done
+        leaveAfter = leave
         connect(app, otherwise = { if (downloading) finishImport() }) {
-            val deletedHere = History(app).skipped()
-            val fresh = photos(app).filter { it.handle != null && it.uri == null && it.key !in deletedHere }
+            val onCamera = photos(app).filter { it.handle != null }
+            val keys = choosers.flatMap { it(onCamera) }.distinct()
+            choosers.clear()
             // Nothing left to bring down: the camera's Wi-Fi is left at once, giving the phone its own back,
             // unless the gallery still wants the previews of what is only on the camera; it leaves at rest.
-            if (fresh.isEmpty() || stopping) {
+            if (keys.isEmpty() || stopping) {
+                val close = leaveAfter && (!previewsFirst || stopping)
                 finishImport()
-                if (!previewsFirst || stopping) close()
+                if (close) close() else scheduleRest()
                 return@connect
             }
             // Asked for here, the previews go ahead of the first picture; the grid asks only once laid out again.
-            if (previewsFirst) fresh.forEach { thumbnail(app, it) {} }
-            val run = Batch(fresh.map { it.key })
+            if (previewsFirst) {
+                val wanted = keys.toSet()
+                val siblings = CameraListing.siblings(onCamera)
+                onCamera.filter { it.key in wanted }.forEach { thumbnail(app, it, sibling = siblings[it.key]) {} }
+            }
+            val run = Batch(keys, leaveAfter)
             batch = run
             main.removeCallbacks(rest)
             importNext(app, run)
@@ -734,14 +786,24 @@ object CameraPhotos {
     }
 
     /** An import under way, by key: what is left of it is found again in a new session, whose handles differ. */
-    private class Batch(val keys: List<String>) {
+    private class Batch(keys: List<String>, var leave: Boolean) {
+        val keys = keys.toMutableList()
         var next = 0
         var imported = 0
         var newest = 0L
         var oldest = Long.MAX_VALUE
+
+        fun add(more: List<String>) {
+            val have = keys.toSet()
+            keys += more.filter { it !in have }.distinct()
+        }
     }
 
     private var batch: Batch? = null
+    /** Main thread: imports asked for while the session for the first one opens. */
+    private val choosers = mutableListOf<(List<Photo>) -> List<String>>()
+    /** Whether the camera's Wi-Fi is left as soon as the import is over, rather than at rest. */
+    private var leaveAfter = true
 
     /**
      * Main thread: one picture after the other, so a drop finds the import at a
@@ -761,7 +823,12 @@ object CameraPhotos {
         importing = run.next to run.keys.size
         if (run.next >= run.keys.size || stopping) {
             finishImport()
-            close()
+            if (run.leave || stopping) {
+                close()
+            } else {
+                update(State.Ready)
+                scheduleRest()
+            }
             return
         }
         changed()
@@ -802,22 +869,24 @@ object CameraPhotos {
     /** From the tap on Download until the import is over, stopped or failed. */
     var downloading = false
         private set
-    private var importDone: ((Int, Boolean) -> Unit)? = null
+    private val importDone = mutableListOf<(Int, Boolean) -> Unit>()
 
-    /** Told once, however the import ended: done, stopped, failed or left. */
+    /** Told once to each who asked, however the import ended: done, stopped, failed or left. */
     private fun finishImport() {
         val run = batch
         batch = null
+        choosers.clear()
+        leaveAfter = true
         if (run != null && run.imported > 0) appContext?.let { rememberSync(it, run.newest, run.oldest) }
-        val done = importDone
-        importDone = null
+        val done = importDone.toList()
+        importDone.clear()
         downloading = false
         importing = null
         progress = null
         changed()
         val stopped = stopping
         stopping = false
-        done?.invoke(run?.imported ?: 0, stopped)
+        done.forEach { it(run?.imported ?: 0, stopped) }
     }
 
     @Volatile
@@ -948,7 +1017,7 @@ object CameraPhotos {
      * just ahead of its original.
      */
     fun addEdit(context: Context, uri: Uri, name: String, taken: Long) {
-        History(context).add("edit|$uri", uri, name, taken + 1)
+        History(context).add("$EDIT_PREFIX$uri", uri, name, taken + 1)
         main.post { if (state is State.Ready) update(State.Ready) else changed() }
     }
 
@@ -956,17 +1025,33 @@ object CameraPhotos {
      * The camera's preview, cached, or null; the result on the main thread.
      * One cached the old way, small and lying on its side, stands in until the
      * camera can be asked for the larger one.
+     *
+     * A raw's own preview is the JPEG inside it, megabytes. For a tile, one
+     * with a [sibling] JPEG, see [CameraListing.siblingJpeg], shows that
+     * JPEG's instead: its copy on the phone, or the small preview at the
+     * head of the camera's file. Only [urgent], for the raw full screen, or
+     * with no JPEG beside it, is the raw's own read; kept under the raw's
+     * key, it is what the raw shows from then on, tile or not.
      */
-    fun thumbnail(context: Context, photo: Photo, urgent: Boolean = false, done: (ByteArray?) -> Unit) {
-        val name = "${photo.key.hashCode()}.jpg"
-        val file = File(File(context.cacheDir, PREVIEWS_DIR).apply { mkdirs() }, name)
+    fun thumbnail(context: Context, photo: Photo, urgent: Boolean = false, sibling: Photo? = null, done: (ByteArray?) -> Unit) {
+        val file = previewFile(context, photo.key)
         if (file.exists()) {
             done(file.readBytes())
             return
         }
-        val old = File(File(context.cacheDir, OLD_PREVIEWS_DIR), name)
+        if (sibling != null && photo.isRaw && !urgent) {
+            val local = sibling.uri
+            when {
+                local != null -> localPreview(context, local, done)
+                // Its preview cached or asked for under its own key, shared with its tile.
+                previewFile(context, sibling.key).exists() || sibling.handle != null && state is State.Ready ->
+                    thumbnail(context, sibling, done = done)
+                else -> done(oldPreview(context, photo.key))
+            }
+            return
+        }
         val handle = photo.handle
-        if (handle == null || state !is State.Ready) return done(old.takeIf { it.exists() }?.readBytes())
+        if (handle == null || state !is State.Ready) return done(oldPreview(context, photo.key))
         // Every change during an import binds the grid again; a tile already asked for waits for that answer.
         val waiters = previewWaiters[photo.key]
         if (waiters != null && !urgent) {
@@ -988,6 +1073,57 @@ object CameraPhotos {
             }
         }
     }
+
+    /**
+     * A picture's own preview for the full screen, a raw's the JPEG inside it:
+     * as [thumbnail] urgent, joining the camera's Wi-Fi for it first if need
+     * be, as opening a picture always has. The result on the main thread.
+     */
+    fun preview(context: Context, photo: Photo, done: (ByteArray?) -> Unit) {
+        val app = context.applicationContext
+        if (state is State.Ready || !reachable || previewFile(app, photo.key).exists()) {
+            thumbnail(app, photo, urgent = true, done = done)
+            return
+        }
+        connect(app, otherwise = { done(null) }) {
+            // Its handle from this session, as for fetch.
+            val current = photos(app).firstOrNull { it.key == photo.key && it.handle != null } ?: return@connect done(null)
+            thumbnail(app, current, urgent = true, done = done)
+            scheduleRest()
+        }
+    }
+
+    private fun previewFile(context: Context, key: String) =
+        File(File(context.cacheDir, PREVIEWS_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
+
+    private fun oldPreview(context: Context, key: String): ByteArray? =
+        File(File(context.cacheDir, OLD_PREVIEWS_DIR), "${key.hashCode()}.jpg").takeIf { it.exists() }?.readBytes()
+
+    /**
+     * The gallery's small copy of a picture on the phone, as a preview: no
+     * word with the camera at all. Off the main thread, the result on it.
+     */
+    private fun localPreview(context: Context, uri: Uri, done: (ByteArray?) -> Unit) {
+        local.execute {
+            val bytes = runCatching {
+                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    context.contentResolver.loadThumbnail(uri, android.util.Size(LOCAL_PREVIEW_SIDE, LOCAL_PREVIEW_SIDE), null)
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { decodeBounded(it, LOCAL_PREVIEW_SIDE) }
+                }
+                bitmap?.let { picture ->
+                    java.io.ByteArrayOutputStream().use {
+                        picture.compress(android.graphics.Bitmap.CompressFormat.JPEG, PREVIEW_QUALITY, it)
+                        it.toByteArray()
+                    }
+                }
+            }.onFailure { Log.w(Prefs.TAG, "No preview read from $uri", it) }.getOrNull()
+            main.post { done(bytes) }
+        }
+    }
+
+    /** Previews of pictures on the phone, away from the camera's one thread. */
+    private val local = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "camera-photos-local") }
 
     /** Main thread only: who waits for the preview of each picture asked for. */
     private val previewWaiters = HashMap<String, MutableList<(ByteArray?) -> Unit>>()
@@ -1369,9 +1505,12 @@ object CameraPhotos {
     private const val PREVIEWS_DIR = "camera-previews"
     private const val OLD_PREVIEWS_DIR = "camera-thumbs"
     private const val PREVIEW_QUALITY = 88
+    /** A tile's preview made from a copy on the phone: as large as the camera's own small one. */
+    private const val LOCAL_PREVIEW_SIDE = 640
     /** The longest side a preview is decoded at. */
     private const val PREVIEW_SIDE = 2048
     private const val PARTS_DIR = "camera-partials"
+    private const val EDIT_PREFIX = "edit|"
     private const val PART_KEPT_MS = 7 * 24 * 3600_000L
     private const val LOCK_TAG = "FFSync:camera"
     /** A wake lock that is never let go of still ends. */

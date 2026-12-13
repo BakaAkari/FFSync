@@ -21,7 +21,143 @@ internal object CameraListing {
     }
 
     fun trusted(checked: Map<Int, FujiPtp.ObjectInfo?>, known: Map<Int, FujiPtp.ObjectInfo>): Boolean =
-        checked.isNotEmpty() && checked.all { (handle, info) -> info != null && info == known[handle] }
+        checked.isNotEmpty() && checked.all { (handle, info) -> info != null && sameObject(info, known[handle]) }
+
+    /**
+     * The same picture by what makes its key, name and date: a listing read
+     * property by property has no width or height, and may give another
+     * format code, than one read with GetObjectInfo.
+     */
+    fun sameObject(a: FujiPtp.ObjectInfo, b: FujiPtp.ObjectInfo?): Boolean =
+        b != null && a.handle == b.handle && a.filename == b.filename && a.captureDate == b.captureDate
+
+    // region Raw and JPEG of one shot
+
+    /** "DSCF2255" of "DSCF2255.JPG", "DSCF2255(1).jpg" or "DSCF2255_edited.jpg". */
+    fun stem(name: String): String = name.uppercase(java.util.Locale.US).takeWhile { it.isLetterOrDigit() }
+
+    /** As far apart as a RAF and the JPEG the camera wrote beside it may be stamped. */
+    const val SIBLING_MS = 5_000L
+
+    /**
+     * The JPEG the camera wrote beside the raw [target] in RAW+JPEG, by the
+     * same stem and time: its preview is a small read where the raw's is
+     * megabytes. Never an edited copy, a film, or a picture of unknown time.
+     */
+    fun siblingJpeg(target: CameraPhotos.Photo, all: Collection<CameraPhotos.Photo>): CameraPhotos.Photo? {
+        if (!target.isRaw || target.taken <= 0) return null
+        val stem = stem(target.filename)
+        return all
+            .filter {
+                !it.isRaw && !it.isVideo && !it.isEdit && it.taken > 0 && stem(it.filename) == stem &&
+                    kotlin.math.abs(it.taken - target.taken) <= SIBLING_MS
+            }
+            // The nearest in time, then one still on the camera, whose preview can be read.
+            .minWithOrNull(compareBy<CameraPhotos.Photo> { kotlin.math.abs(it.taken - target.taken) }.thenBy { it.handle == null })
+    }
+
+    /** Each raw's JPEG, by the raw's key, for a whole list at once. */
+    fun siblings(all: List<CameraPhotos.Photo>): Map<String, CameraPhotos.Photo> {
+        val jpegs = all.filter { !it.isRaw && !it.isVideo }.groupBy { stem(it.filename) }
+        return all.asSequence()
+            .filter { it.isRaw }
+            .mapNotNull { raw -> jpegs[stem(raw.filename)]?.let { siblingJpeg(raw, it) }?.let { raw.key to it } }
+            .toMap()
+    }
+
+    // endregion
+
+    // region Asking about each picture
+
+    /**
+     * Whether each picture is asked about with GetObjectPropValue, three
+     * quick reads, or GetObjectInfo, one slow one. The quick way is checked
+     * against the slow one on the first picture, as keys are made of what
+     * they say, and given up for the session once it fails, answers
+     * nonsense, or turns out no quicker: some firmware takes a quarter of a
+     * second for each property.
+     */
+    class Reader(
+        enabled: Boolean,
+        private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+        private val off: (String) -> Unit = {},
+    ) {
+        var fast = enabled
+            private set
+        private var checked = false
+        private var fastCount = 0
+        private var fastMs = 0L
+        /** Of the quick reads after the first, which may find the camera still waking. */
+        private var guardCount = 0
+        private var guardMs = 0L
+        private var slowCount = 0
+        private var slowMs = 0L
+
+        /**
+         * What [handle] is, by [quick] while that serves, else by [slow]. A
+         * dropped link, an IOException, goes through either way.
+         */
+        fun read(handle: Int, quick: (Int) -> FujiPtp.ObjectInfo?, slow: (Int) -> FujiPtp.ObjectInfo): FujiPtp.ObjectInfo {
+            if (!fast) return timedSlow(handle, slow)
+            val start = now()
+            val answer = try {
+                quick(handle)
+            } catch (error: java.io.IOException) {
+                throw error
+            } catch (error: Exception) {
+                null
+            }
+            val took = now() - start
+            if (answer == null) {
+                giveUp("Fast listing (0x9803) unavailable or returned placeholder date; falling back to GetObjectInfo")
+                return timedSlow(handle, slow)
+            }
+            fastCount++
+            fastMs += took
+            if (!checked) {
+                checked = true
+                val full = timedSlow(handle, slow)
+                if (!sameObject(answer, full)) {
+                    giveUp("Fast listing (0x9803) told ${answer.filename} ${answer.captureDate}, GetObjectInfo ${full.filename} ${full.captureDate}; falling back to GetObjectInfo")
+                }
+                return full
+            }
+            guardCount++
+            guardMs += took
+            if (guardCount == GUARD_READS && guardMs / guardCount > SLOW_FAST_MS) {
+                giveUp("Fast listing (0x9803) took ${guardMs / guardCount} ms a picture; falling back to GetObjectInfo")
+            }
+            return answer
+        }
+
+        /** How the pictures were asked about, and how long each took. */
+        fun summary(): String = listOfNotNull(
+            fastCount.takeIf { it > 0 }?.let { "$it by 0x9803 at ${fastMs / it} ms" },
+            slowCount.takeIf { it > 0 }?.let { "$it by GetObjectInfo at ${slowMs / it} ms" },
+        ).joinToString(", ").ifEmpty { "none asked about" }
+
+        private fun timedSlow(handle: Int, slow: (Int) -> FujiPtp.ObjectInfo): FujiPtp.ObjectInfo {
+            val start = now()
+            return slow(handle).also {
+                slowCount++
+                slowMs += now() - start
+            }
+        }
+
+        private fun giveUp(reason: String) {
+            fast = false
+            off(reason)
+        }
+
+        companion object {
+            /** Quick reads, after the first, averaged before deciding they are quick. */
+            const val GUARD_READS = 3
+            /** Past this a picture, three property reads are no quicker than GetObjectInfo's half second. */
+            const val SLOW_FAST_MS = 450L
+        }
+    }
+
+    // endregion
 
     fun load(context: Context, address: String): Map<Int, FujiPtp.ObjectInfo> =
         runCatching { decode(File(context.filesDir, FILE).readText(), address) }.getOrDefault(emptyMap())

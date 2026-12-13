@@ -73,6 +73,14 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_CAMERA_RAW, true)
         set(value) = prefs.edit().putBoolean(KEY_CAMERA_RAW, value).apply()
 
+    /**
+     * Whether the camera's pictures are listed property by property where it
+     * answers so well, see [CameraListing.Reader]; off, always with GetObjectInfo.
+     */
+    var cameraFastList: Boolean
+        get() = prefs.getBoolean(KEY_CAMERA_FAST_LIST, true)
+        set(value) = prefs.edit().putBoolean(KEY_CAMERA_FAST_LIST, value).apply()
+
     /** Whether reading the phone's other pictures was asked for once already. */
     var mediaReadAsked: Boolean
         get() = prefs.getBoolean(KEY_MEDIA_READ_ASKED, false)
@@ -105,6 +113,7 @@ class Prefs(context: Context) {
         private const val KEY_CAMERA_LAST_SEEN = "cameraLastSeen"
         private const val KEY_CAMERA_GEO = "cameraGeo"
         private const val KEY_CAMERA_RAW = "cameraRaw"
+        private const val KEY_CAMERA_FAST_LIST = "cameraFastList"
         private const val KEY_CAMERA_GEO_INTERVAL = "cameraGeoInterval"
         private const val KEY_GALLERY_TOP = "galleryTop"
         private const val KEY_GALLERY_TOP_OFFSET = "galleryTopOffset"

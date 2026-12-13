@@ -174,6 +174,179 @@ class FujiPtpTest {
         }
     }
 
+    // region GetObjectPropValue
+
+    @Test
+    fun `a property's string is a count then utf-16`() {
+        assertEquals("DSCF0001.RAF", FujiPtp.parsePropString(ptpString("DSCF0001.RAF")))
+        assertEquals("20261213T195000", FujiPtp.parsePropString(ptpString("20261213T195000")))
+        assertEquals("", FujiPtp.parsePropString(ByteArray(0)))
+        assertEquals("", FujiPtp.parsePropString(byteArrayOf(0)))
+        // Cut short by the camera: what came is kept.
+        assertEquals("DSCF", FujiPtp.parsePropString(ptpString("DSCF0001.RAF").copyOf(1 + 8)))
+    }
+
+    @Test
+    fun `a size is uint64, or uint32 on some bodies`() {
+        assertEquals(123_456_789_012L, FujiPtp.parsePropSize(le(8).putLong(123_456_789_012L).array()))
+        assertEquals(0xFFFF_FFF0L, FujiPtp.parsePropSize(le(4).putInt(0xFFFF_FFF0.toInt()).array()))
+        assertEquals(118_000_000L, FujiPtp.parsePropSize(le(4).putInt(118_000_000).array()))
+        assertEquals(0L, FujiPtp.parsePropSize(byteArrayOf(1, 2)))
+        assertEquals(0L, FujiPtp.parsePropSize(ByteArray(0)))
+    }
+
+    @Test
+    fun `a capture date is eight digits, a T and six more`() {
+        assertTrue(FujiPtp.isValidCaptureDate("20261213T195000"))
+        assertTrue(FujiPtp.isValidCaptureDate("20261213T195000.0"))
+        assertFalse(FujiPtp.isValidCaptureDate("2"))
+        assertFalse(FujiPtp.isValidCaptureDate(""))
+        assertFalse(FujiPtp.isValidCaptureDate("2026"))
+        assertFalse(FujiPtp.isValidCaptureDate("20261213 195000"))
+        assertFalse(FujiPtp.isValidCaptureDate("2026121xT195000"))
+        assertFalse(FujiPtp.isValidCaptureDate("20261213T1950"))
+    }
+
+    @Test
+    fun `a format is told by the name`() {
+        assertEquals(FujiPtp.FORMAT_RAF, FujiPtp.inferFormat("DSCF0001.RAF"))
+        assertEquals(FujiPtp.FORMAT_JPEG, FujiPtp.inferFormat("DSCF0001.JPG"))
+        assertEquals(FujiPtp.FORMAT_JPEG, FujiPtp.inferFormat("dscf0001.jpeg"))
+        assertEquals(FujiPtp.FORMAT_QUICKTIME, FujiPtp.inferFormat("DSCF0001.MOV"))
+        assertEquals(FujiPtp.FORMAT_QUICKTIME, FujiPtp.inferFormat("DSCF0001.MP4"))
+        assertEquals(FujiPtp.FORMAT_UNDEFINED, FujiPtp.inferFormat("DSCF0001.HIF"))
+        assertTrue(info(FujiPtp.inferFormat("DSCF0001.RAF"), "DSCF0001.RAF").isRaw)
+        assertTrue(info(FujiPtp.inferFormat("DSCF0001.JPG"), "DSCF0001.JPG").isJpeg)
+    }
+
+    @Test
+    fun `the quick info asks for date, name and size, in that order`() {
+        FakeCamera { _, params ->
+            when (params[1]) {
+                FujiPtp.OPC_DATE_CREATED -> FujiPtp.RC_OK to ptpString("20261213T195000")
+                FujiPtp.OPC_OBJECT_FILE_NAME -> FujiPtp.RC_OK to ptpString("DSCF0007.RAF")
+                else -> FujiPtp.RC_OK to le(8).putLong(5_000_000_000L).array()
+            }
+        }.use { camera ->
+            val info = camera.ptp().use { it.objectInfoFast(7) }
+            assertEquals(FujiPtp.ObjectInfo(7, FujiPtp.FORMAT_RAF, 5_000_000_000L, 0, 0, "DSCF0007.RAF", "20261213T195000"), info)
+            assertEquals(
+                listOf(FujiPtp.OPC_DATE_CREATED, FujiPtp.OPC_OBJECT_FILE_NAME, FujiPtp.OPC_OBJECT_SIZE).map { FujiPtp.OC_GET_OBJECT_PROP_VALUE to listOf(7, it) },
+                camera.asked,
+            )
+        }
+    }
+
+    @Test
+    fun `a camera without GetObjectPropValue is found out in one round trip`() {
+        FakeCamera { _, _ -> FujiPtp.RC_OPERATION_NOT_SUPPORTED to null }.use { camera ->
+            assertNull(camera.ptp().use { it.objectInfoFast(3) })
+            assertEquals(1, camera.asked.size)
+        }
+    }
+
+    @Test
+    fun `a placeholder date of 2 is no answer`() {
+        FakeCamera { _, _ -> FujiPtp.RC_OK to ptpString("2") }.use { camera ->
+            assertNull(camera.ptp().use { it.objectInfoFast(3) })
+            assertEquals(listOf(FujiPtp.OC_GET_OBJECT_PROP_VALUE to listOf(3, FujiPtp.OPC_DATE_CREATED)), camera.asked)
+        }
+    }
+
+    @Test
+    fun `no name is no answer, no size is size 0`() {
+        FakeCamera { _, params ->
+            when (params[1]) {
+                FujiPtp.OPC_DATE_CREATED -> FujiPtp.RC_OK to ptpString("20261213T195000")
+                else -> 0x2002 to null
+            }
+        }.use { camera ->
+            assertNull(camera.ptp().use { it.objectInfoFast(3) })
+            assertEquals(2, camera.asked.size)
+        }
+        FakeCamera { _, params ->
+            when (params[1]) {
+                FujiPtp.OPC_DATE_CREATED -> FujiPtp.RC_OK to ptpString("20261213T195000")
+                FujiPtp.OPC_OBJECT_FILE_NAME -> FujiPtp.RC_OK to ptpString("DSCF0003.JPG")
+                else -> 0x2002 to null
+            }
+        }.use { camera ->
+            val info = camera.ptp().use { it.objectInfoFast(3) }!!
+            assertEquals(0L, info.size)
+            assertEquals(FujiPtp.FORMAT_JPEG, info.format)
+            assertTrue(info.isJpeg)
+        }
+    }
+
+    @Test
+    fun `a dropped link is no fallback but an error`() {
+        FakeCamera(hangUp = true) { _, _ -> FujiPtp.RC_OK to null }.use { camera ->
+            val error = runCatching { camera.ptp().use { it.objectInfoFast(3) } }.exceptionOrNull()
+            assertTrue(error is java.io.IOException)
+        }
+    }
+
+    /**
+     * A camera on the loopback answering each operation as [answer] says: a
+     * response code and the data, if any. [hangUp] closes the connection at
+     * the first operation instead.
+     */
+    private class FakeCamera(
+        private val hangUp: Boolean = false,
+        private val answer: (code: Int, params: List<Int>) -> Pair<Int, ByteArray?>,
+    ) : AutoCloseable {
+        private val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val asked: MutableList<Pair<Int, List<Int>>> = java.util.concurrent.CopyOnWriteArrayList()
+        private val thread = Thread {
+            runCatching {
+                server.accept().use { socket ->
+                    val input = java.io.DataInputStream(socket.getInputStream())
+                    val output = socket.getOutputStream()
+                    while (true) {
+                        val length = Integer.reverseBytes(input.readInt())
+                        val body = ByteBuffer.wrap(ByteArray(length - 4).also { input.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
+                        body.short // type
+                        val code = body.short.toInt() and 0xFFFF
+                        val id = body.int
+                        val params = List(body.remaining() / 4) { body.int }
+                        asked += code to params
+                        if (hangUp) return@use
+                        val (response, data) = answer(code, params)
+                        if (data != null) output.write(FujiPtp.container(2, code, id, data))
+                        output.write(FujiPtp.container(3, response, id, ByteArray(0)))
+                        output.flush()
+                    }
+                }
+            }
+        }.apply { start() }
+
+        fun ptp(): FujiPtp {
+            val socket = Socket()
+            socket.connect(InetSocketAddress(server.inetAddress, server.localPort), 1_000)
+            socket.soTimeout = 2_000
+            return FujiPtp.over(socket)
+        }
+
+        override fun close() {
+            server.close()
+            thread.join(2_000)
+        }
+    }
+
+    private fun <T> FujiPtp.use(block: (FujiPtp) -> T): T = try {
+        block(this)
+    } finally {
+        abort()
+    }
+
+    private fun ptpString(text: String): ByteArray {
+        val buffer = le(1 + (text.length + 1) * 2)
+        string(buffer, text)
+        return buffer.array()
+    }
+
+    // endregion
+
     private fun info(format: Int, name: String) = FujiPtp.ObjectInfo(1, format, 0, 0, 0, name, "")
 
     /** A RAF: its head, the JPEG at [at] (or where [declaredAt] says), then raw data with an end marker of its own. */

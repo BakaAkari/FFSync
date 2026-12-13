@@ -26,6 +26,22 @@
         app:tint="#FFFFFFFF"
         xmlns:app="http://schemas.android.com/apk/res-auto" />
 
+    <!-- A raw, told apart from the JPEG of the same shot. -->
+    <TextView
+        android:id="@+id/raw"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_badge"
+        android:paddingHorizontal="4dp"
+        android:paddingVertical="1dp"
+        android:text="@string/photos_raw_badge"
+        android:textColor="#F2FFFFFF"
+        android:textSize="9sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <View
         android:id="@+id/dim"
         android:layout_width="match_parent"

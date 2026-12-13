@@ -113,6 +113,12 @@ internal object CameraTransfer {
         return index
     }
 
+    /**
+     * Of the [keys] asked for, in their order and once each, those still to
+     * come down: among [missing], on the camera and not on the phone.
+     */
+    fun pending(keys: List<String>, missing: Set<String>): List<String> = keys.distinct().filter { it in missing }
+
     // endregion
 
     // region Progress

@@ -15,11 +15,13 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.children
 import androidx.core.view.updatePadding
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -39,7 +41,8 @@ import java.util.concurrent.Executors
  * whole size, a picture gives way to tiles under their dates, two, four or six
  * to a row.
  * A picture not imported yet is imported as soon as it is shown, its small
- * preview standing in meanwhile.
+ * preview standing in meanwhile; a raw shows the JPEG inside it, and comes
+ * down only when asked to, being a hundred megabytes.
  */
 class PhotoViewerActivity : ScreenActivity() {
 
@@ -56,7 +59,14 @@ class PhotoViewerActivity : ScreenActivity() {
     }
     private val pageLayout by lazy { LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false) }
     private val gridLayout by lazy { GridLayoutManager(this, if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) LANDSCAPE_TILES else TILES) }
+    /** The pictures shown, pages and tiles alike: [listed] through the [filter]. */
     private var photos: List<CameraPhotos.Photo> = emptyList()
+    /** Every picture as last listed, before the filter. */
+    private var listed: List<CameraPhotos.Photo> = emptyList()
+    private var filter = PhotoFilter.ALL
+    private var offeredFilters: List<PhotoFilter> = emptyList()
+    /** Each raw's JPEG of the same shot, by the raw's key: its tile shows that one's small preview. */
+    private var siblings: Map<String, CameraPhotos.Photo> = emptyMap()
     private var syncs: List<CameraPhotos.Sync> = emptyList()
     private var syncOnOpen = false
     /** Thrown away but still undoable; out of every list meanwhile. */
@@ -68,6 +78,8 @@ class PhotoViewerActivity : ScreenActivity() {
 
     /** The film being brought down from the camera to be played, so a redraw does not offer to play it again. */
     private var fetchingVideo: String? = null
+    /** The raw being brought down on its own, asked for with its button. */
+    private var fetchingRaw: String? = null
     private val editor = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
         val written = result.data?.data ?: return@registerForActivityResult
         photos.firstOrNull { it.uri == written }?.let { overwritten ->
@@ -82,7 +94,9 @@ class PhotoViewerActivity : ScreenActivity() {
     /** Keys of the tiles picked by a long press and taps after it; empty when not selecting. */
     private val selected = linkedSetOf<String>()
     private var selecting = false
-    private var downloadingSelection: Pair<Int, Int>? = null
+    /** The selected pictures are coming down, as an import of their own, see [downloadSelection]. */
+    private var downloadingSelection = false
+    private var selectionTotal = 0
     /** A long press that keeps moving selects every tile it passes, from where it began. */
     private var dragAnchor = RecyclerView.NO_POSITION
     private var dragLast = RecyclerView.NO_POSITION
@@ -158,7 +172,8 @@ class PhotoViewerActivity : ScreenActivity() {
         onBackPressedDispatcher.addCallback(this, leaveSelection)
         onBackPressedDispatcher.addCallback(this, leaveInfo)
         binding.infoScrim.setOnClickListener { closeInfo() }
-        binding.selectionClose.setOnClickListener { endSelection() }
+        // While the selection comes down, the cross stops that at the end of the chunk being read.
+        binding.selectionClose.setOnClickListener { if (downloadingSelection) CameraPhotos.stopImport() else endSelection() }
         binding.selectionDownload.setOnClickListener { downloadSelection() }
         binding.selectionShare.setOnClickListener { shareSelection() }
         binding.selectionDelete.setOnClickListener { confirmDeleteSelection() }
@@ -329,11 +344,17 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         refreshWaiting = false
         val current = currentPhoto()?.key
+        listed = all
         val fresh = all.filter { it.key != pendingTrash?.key }
+        val offered = PhotoFilter.offered(fresh)
+        // A kind no longer on the card leaves nothing to show under its filter.
+        if (filter !in offered) filter = PhotoFilter.ALL
+        val shown = fresh.filter(filter::matches)
+        siblings = CameraListing.siblings(fresh)
         // Unchanged, the pages are left alone: rebinding one shows its spinner again while it decodes.
-        if (fresh != photos || syncs != this.syncs) {
-            if (fresh != photos) pages.notifyDataSetChanged()
-            photos = fresh
+        if (shown != photos || syncs != this.syncs) {
+            if (shown != photos) pages.notifyDataSetChanged()
+            photos = shown
             this.syncs = syncs
             tiles.build(photos, syncs)
             if (restoreTiles && photos.isNotEmpty()) {
@@ -342,6 +363,7 @@ class PhotoViewerActivity : ScreenActivity() {
             }
         }
         current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
+        showFilters(offered)
         showNote()
         if (selecting) {
             selected.retainAll(photos.map { it.key }.toSet())
@@ -359,10 +381,7 @@ class PhotoViewerActivity : ScreenActivity() {
             is CameraPhotos.State.Failed -> state.reason
             else -> CameraPhotos.progress?.let { progress ->
                 val described = CameraTransfer.describe(progress)
-                val selection = downloadingSelection
                 when {
-                    selection != null && selection.second > 1 ->
-                        getString(R.string.photos_transfer_note, selection.first + 1, selection.second, described)
                     progress.fileCount > 1 ->
                         getString(R.string.photos_transfer_note, progress.fileIndex + 1, progress.fileCount, described)
                     else -> "${progress.filename} · $described"
@@ -379,6 +398,8 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun showTransfer() {
         showNote()
         updateCameraLink()
+        if (downloadingSelection) updateSelectionBar()
+        binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.showRawDownload() }
     }
 
     /**
@@ -420,14 +441,14 @@ class PhotoViewerActivity : ScreenActivity() {
                 // Stopped at the end of the chunk being read, then left; a cut mid-transfer upsets the camera.
                 CameraPhotos.downloading -> CameraPhotos.stopImport()
                 // Joined when the viewer opened, with pictures still to bring down: those first.
-                joined && photos.none { it.uri == null } -> CameraPhotos.close()
+                joined && listed.none { it.uri == null } -> CameraPhotos.close()
                 else -> importRemaining()
             }
             refresh()
         }
 
         val ring = binding.cameraLinkProgress
-        val transfer = (downloadingSelection ?: CameraPhotos.importing)?.takeIf { it.second > 1 && !CameraPhotos.reconnecting }
+        val transfer = CameraPhotos.importing?.takeIf { !CameraPhotos.reconnecting }
         when {
             transfer != null -> {
                 if (ring.isIndeterminate) {
@@ -478,12 +499,12 @@ class PhotoViewerActivity : ScreenActivity() {
         commitTrash()
         pendingTrash = photo
         val reload = refreshWaiting
-        show(photos)
+        show(listed)
         if (reload) refresh()
         undo = Snackbar.make(binding.root, R.string.photos_trashed, Snackbar.LENGTH_LONG)
             .setAction(R.string.photos_undo) {
                 pendingTrash = null
-                show((photos + photo).sortedByDescending { it.taken })
+                show((listed.filter { it.key != photo.key } + photo).sortedByDescending { it.taken })
                 refresh()
                 photos.indexOfFirst { it.key == photo.key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition)
             }
@@ -772,13 +793,14 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun startSelection(photo: CameraPhotos.Photo) {
         selecting = true
         leaveSelection.isEnabled = true
+        showFilters()
         binding.root.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         toggle(photo)
     }
 
     private fun toggle(photo: CameraPhotos.Photo) {
         if (!selected.remove(photo.key)) selected.add(photo.key)
-        if (selected.isEmpty() && downloadingSelection == null) {
+        if (selected.isEmpty() && !downloadingSelection) {
             endSelection()
             return
         }
@@ -816,6 +838,7 @@ class PhotoViewerActivity : ScreenActivity() {
         selecting = false
         selected.clear()
         leaveSelection.isEnabled = false
+        showFilters()
         tiles.notifyItemRangeChanged(0, tiles.itemCount, SELECTION)
         updateSelectionBar()
     }
@@ -824,44 +847,49 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.selectionBar.visibility = if (selecting) View.VISIBLE else View.GONE
         // The last tiles can still be scrolled out from under the bar.
         binding.selectionBar.post { binding.grid.updatePadding(bottom = if (selecting) binding.selectionBar.height else 0) }
-        val progress = downloadingSelection
-        binding.selectionCount.text = if (progress != null) {
-            getString(R.string.photos_selection_downloading, progress.first + 1, progress.second)
-        } else {
-            getString(R.string.photos_selected, selected.size)
+        val busy = downloadingSelection
+        val importing = CameraPhotos.importing
+        val moving = CameraPhotos.progress
+        binding.selectionCount.text = when {
+            !busy -> getString(R.string.photos_selected, selected.size)
+            importing != null && moving != null && moving.fileCount == importing.second ->
+                getString(R.string.photos_selection_downloading_detail, importing.first + 1, importing.second, CameraTransfer.describe(moving))
+            importing != null -> getString(R.string.photos_selection_downloading, importing.first + 1, importing.second)
+            // Still joining the camera's Wi-Fi.
+            else -> getString(R.string.photos_selection_downloading, 1, selectionTotal)
         }
+        binding.selectionClose.contentDescription = getString(if (busy) R.string.photos_selection_stop else R.string.photos_selection_close)
         val chosen = selectedPhotos()
-        binding.selectionDownload.isEnabled = progress == null && CameraPhotos.reachable && chosen.any { it.uri == null }
-        binding.selectionShare.isEnabled = progress == null && chosen.any { it.uri != null || CameraPhotos.reachable }
-        binding.selectionDelete.isEnabled = progress == null && chosen.isNotEmpty()
+        binding.selectionDownload.isEnabled = !busy && CameraPhotos.reachable && chosen.any { it.uri == null }
+        binding.selectionShare.isEnabled = !busy && chosen.any { it.uri != null || CameraPhotos.reachable }
+        binding.selectionDelete.isEnabled = !busy && chosen.isNotEmpty()
         listOf(binding.selectionDownload, binding.selectionShare, binding.selectionDelete).forEach { it.alpha = if (it.isEnabled) 1f else 0.38f }
     }
 
     private fun selectedPhotos() = photos.filter { it.key in selected }
 
-    /** The selected pictures not on the phone yet, one after the other. */
+    /**
+     * The selected pictures not on the phone yet, as an import of their own:
+     * one after the other, carried on over a dropped link, stopped by the
+     * cross or the camera button. [then] once all are down, not when stopped.
+     */
     private fun downloadSelection(then: (() -> Unit)? = null) {
         val wanted = selectedPhotos().filter { it.uri == null }
         if (wanted.isEmpty()) {
             then?.invoke()
             return
         }
-        downloadingSelection = 0 to wanted.size
+        downloadingSelection = true
+        selectionTotal = wanted.size
         updateSelectionBar()
         updateCameraLink()
-        wanted.forEachIndexed { index, photo ->
-            CameraPhotos.fetch(this, photo) {
-                downloadingSelection = (index + 1) to wanted.size
-                updateCameraLink()
-                if (index == wanted.lastIndex) {
-                    downloadingSelection = null
-                    updateCameraLink()
-                    endSelection()
-                    then?.invoke()
-                } else {
-                    updateSelectionBar()
-                }
-            }
+        CameraPhotos.importKeys(this, wanted.map { it.key }) { _, stopped ->
+            downloadingSelection = false
+            if (isDestroyed) return@importKeys
+            updateCameraLink()
+            endSelection()
+            refresh()
+            if (!stopped) then?.invoke()
         }
     }
 
@@ -946,6 +974,7 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         binding.pager.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(ANIMATION_MS)
             .withEndAction { binding.pager.visibility = View.INVISIBLE }.start()
+        showFilters()
         updateCaption()
         binding.grid.post { updateToNewest() }
     }
@@ -966,12 +995,57 @@ class PhotoViewerActivity : ScreenActivity() {
             visibility = View.VISIBLE
             animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ANIMATION_MS).start()
         }
+        binding.filterBar.visibility = View.GONE
         binding.grid.animate().alpha(0f).scaleX(1.3f).scaleY(1.3f).setDuration(ANIMATION_MS)
             .withEndAction {
                 binding.grid.visibility = View.GONE
                 updateToNewest()
             }.start()
         binding.pager.post { updateCaption() }
+    }
+
+    /**
+     * The filter pills over the tiles, for [offered] kinds; none while
+     * selecting, which a filter would empty, nor over a single picture. The
+     * room above the first tiles stays while there are pills to show, so the
+     * tiles do not jump between the picture and the grid.
+     */
+    private fun showFilters(offered: List<PhotoFilter> = offeredFilters) {
+        val bar = binding.filterBar
+        if (offered != offeredFilters || bar.childCount != offered.size) {
+            offeredFilters = offered
+            bar.removeAllViews()
+            offered.forEach { kind ->
+                bar.addView(TextView(this).apply {
+                    tag = kind
+                    text = getString(kind.label)
+                    contentDescription = getString(R.string.photos_filter_shown, text)
+                    textSize = 12f
+                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                    setBackgroundResource(R.drawable.bg_pill)
+                    setOnClickListener { chooseFilter(kind) }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+            }
+        }
+        bar.children.forEach { pill ->
+            val on = pill.tag == filter
+            pill.isSelected = on
+            pill.backgroundTintList = android.content.res.ColorStateList.valueOf(if (on) PILL_ON else PILL_OFF)
+            (pill as TextView).setTextColor(if (on) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        }
+        val room = if (offered.isEmpty()) 0 else dp(FILTER_ROOM_DP)
+        if (binding.grid.paddingTop != room) binding.grid.updatePadding(top = room)
+        binding.toNewest.translationY = room.toFloat()
+        val shown = offered.isNotEmpty() && binding.grid.visibility == View.VISIBLE && !selecting
+        bar.visibility = if (shown) View.VISIBLE else View.GONE
+    }
+
+    private fun chooseFilter(kind: PhotoFilter) {
+        if (kind == filter) return
+        filter = kind
+        show(listed)
+        gridLayout.scrollToPosition(0)
+        binding.grid.post { updateToNewest() }
     }
 
     private fun setSpan(columns: Int) {
@@ -997,6 +1071,7 @@ class PhotoViewerActivity : ScreenActivity() {
         private val note: TextView = view.findViewById(R.id.note)
         private val onCamera: View = view.findViewById(R.id.onCamera)
         private val play: View = view.findViewById(R.id.play)
+        private val rawDownload: com.google.android.material.button.MaterialButton = view.findViewById(R.id.rawDownload)
         private var key: String? = null
         private var full = false
         /** The full picture was asked for; a refresh need not ask again. */
@@ -1034,6 +1109,7 @@ class PhotoViewerActivity : ScreenActivity() {
             progress.visibility = View.VISIBLE
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
             play.visibility = View.GONE
+            rawDownload.visibility = View.GONE
             if (photo.isVideo) {
                 bindVideo(photo)
                 return
@@ -1041,6 +1117,10 @@ class PhotoViewerActivity : ScreenActivity() {
             val uri = photo.uri
             if (uri != null) {
                 show(photo.key, uri)
+                return
+            }
+            if (photo.isRaw) {
+                bindRaw(photo)
                 return
             }
             CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, urgent = true) { bytes ->
@@ -1067,6 +1147,80 @@ class PhotoViewerActivity : ScreenActivity() {
                     progress.visibility = View.GONE
                     note.visibility = View.VISIBLE
                     note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
+                }
+            }
+        }
+
+        /**
+         * A raw on the camera shows its tile's preview at once, then the JPEG
+         * inside it, sharp enough to judge focus; the raw itself, a hundred
+         * megabytes, comes down only with its button.
+         */
+        private fun bindRaw(photo: CameraPhotos.Photo) {
+            if (image.drawable == null) thumbs.get(photo.key)?.let(image::setImageBitmap)
+            showRawDownload()
+            val shown = { bytes: ByteArray? ->
+                if (key == photo.key) {
+                    progress.visibility = View.GONE
+                    val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                    if (bitmap != null) {
+                        image.setImageBitmap(bitmap)
+                    } else if (image.drawable == null) {
+                        note.visibility = View.VISIBLE
+                        note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
+                    }
+                }
+            }
+            // Behind the grid only the tile's light preview: the raw's own is read once the page is shown, see showPage.
+            if (binding.pager.visibility != View.VISIBLE) {
+                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes ->
+                    if (key == photo.key && image.drawable == null) shown(bytes)
+                }
+                return
+            }
+            requested = true
+            CameraPhotos.preview(this@PhotoViewerActivity, photo, shown)
+        }
+
+        /** The raw's button: its size, how far it has come down, or gone once it is on the phone. */
+        fun showRawDownload() {
+            val photo = photos.firstOrNull { it.key == key }?.takeIf { it.isRaw && it.uri == null }
+            if (photo == null || full) {
+                rawDownload.visibility = View.GONE
+                return
+            }
+            // Coming down on its own, or as part of an import.
+            val moving = CameraPhotos.progress?.takeIf { it.filename == photo.filename }
+            rawDownload.visibility = View.VISIBLE
+            rawDownload.text = when {
+                moving != null -> getString(R.string.photos_raw_downloading, CameraTransfer.describe(moving))
+                fetchingRaw == photo.key -> getString(R.string.photos_raw_waiting)
+                photo.size > 0 -> getString(R.string.photos_raw_download_size, CameraTransfer.megabytes(photo.size.toDouble()))
+                else -> getString(R.string.photos_raw_download)
+            }
+            rawDownload.setOnClickListener { downloadRaw(photo) }
+        }
+
+        private fun downloadRaw(photo: CameraPhotos.Photo) {
+            if (fetchingRaw == photo.key) return
+            if (!CameraPhotos.reachable) {
+                note.visibility = View.VISIBLE
+                note.setText(R.string.photos_switch_camera_on)
+                return
+            }
+            note.visibility = View.GONE
+            fetchingRaw = photo.key
+            showRawDownload()
+            CameraPhotos.fetch(this@PhotoViewerActivity, photo) { fetched ->
+                if (fetchingRaw == photo.key) fetchingRaw = null
+                if (key != photo.key) return@fetch
+                if (fetched != null) {
+                    progress.visibility = View.VISIBLE
+                    show(photo.key, fetched)
+                } else {
+                    note.visibility = View.VISIBLE
+                    note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
+                    showRawDownload()
                 }
             }
         }
@@ -1134,6 +1288,7 @@ class PhotoViewerActivity : ScreenActivity() {
                         if (bitmap != null) {
                             full = true
                             onCamera.visibility = View.GONE
+                            rawDownload.visibility = View.GONE
                             image.setImageBitmap(lifted(bitmap))
                         } else {
                             note.visibility = View.VISIBLE
@@ -1225,6 +1380,7 @@ class PhotoViewerActivity : ScreenActivity() {
         private val image: ImageView = view.findViewById(R.id.tile)
         private val onCamera: View = view.findViewById(R.id.onCamera)
         private val video: View = view.findViewById(R.id.video)
+        private val raw: View = view.findViewById(R.id.raw)
         private val check: View = view.findViewById(R.id.check)
         private val dim: View = view.findViewById(R.id.dim)
         private var key: String? = null
@@ -1239,6 +1395,7 @@ class PhotoViewerActivity : ScreenActivity() {
             key = photo.key
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
             video.visibility = if (photo.isVideo) View.VISIBLE else View.GONE
+            raw.visibility = if (photo.isRaw) View.VISIBLE else View.GONE
             showSelection(photo)
             itemView.setOnClickListener { if (selecting) toggle(photo) else showPage(photo) }
             itemView.setOnLongClickListener {
@@ -1270,7 +1427,8 @@ class PhotoViewerActivity : ScreenActivity() {
                     }
                 }
             } else {
-                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo) { bytes ->
+                // A raw's tile from the JPEG of the same shot where there is one: a small read, not megabytes.
+                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes ->
                     bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.let { deliver(photo.key, it) }
                 }
             }
@@ -1412,6 +1570,10 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val PINCH_SMALLER = 0.65f
         private const val PINCH_LARGER = 1.55f
         private const val ANIMATION_MS = 220L
+        /** Room above the first tiles for the filter pills. */
+        private const val FILTER_ROOM_DP = 48
+        private val PILL_ON = android.graphics.Color.argb(0xF2, 0xFF, 0xFF, 0xFF)
+        private val PILL_OFF = android.graphics.Color.argb(0x99, 0x00, 0x00, 0x00)
         private const val SELECTION = "selection"
         private const val UP = -1
         private const val DOWN = 1

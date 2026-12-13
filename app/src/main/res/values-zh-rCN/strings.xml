@@ -209,4 +209,18 @@
     <string name="diagnostics_wifi_ready">已加入，会话已建立</string>
     <string name="diagnostics_transfer">传输：%1$s</string>
     <string name="diagnostics_transfer_file">%1$s，%2$d / %3$d · %4$s</string>
+    <string name="camera_fast_list_switch">快速读取照片列表</string>
+    <string name="camera_fast_list_explanation">逐项读取每张照片的文件名、日期和大小，在部分相机上快很多倍。相机不支持、返回错误或并不更快时，应用会自动改回常规方式；关闭此项则始终按常规方式读取。</string>
+    <string name="photos_filter_all">全部</string>
+    <string name="photos_filter_jpeg">JPEG</string>
+    <string name="photos_filter_raw">RAF</string>
+    <string name="photos_filter_video">视频</string>
+    <string name="photos_filter_shown">正在显示：%1$s</string>
+    <string name="photos_raw_badge">RAW</string>
+    <string name="photos_raw_download">RAW · 下载原图</string>
+    <string name="photos_raw_download_size">RAW · 下载原图 · %1$s</string>
+    <string name="photos_raw_downloading">RAW · %1$s</string>
+    <string name="photos_raw_waiting">RAW · 等待中…</string>
+    <string name="photos_selection_downloading_detail">正在下载第 %1$d 张，共 %2$d 张 · %3$s</string>
+    <string name="photos_selection_stop">停止下载所选照片</string>
 </resources>

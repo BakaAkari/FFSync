@@ -211,4 +211,18 @@
     <string name="diagnostics_wifi_ready">joined, session open</string>
     <string name="diagnostics_transfer">Transfer: %1$s</string>
     <string name="diagnostics_transfer_file">%1$s, %2$d of %3$d · %4$s</string>
+    <string name="camera_fast_list_switch">Fast photo listing</string>
+    <string name="camera_fast_list_explanation">Reads each photo\'s name, date and size one by one, many times faster on some cameras. Where the camera does not support it, answers it wrongly or is no faster, the app turns back to the usual way by itself; turn this off to always read photos the usual way.</string>
+    <string name="photos_filter_all">All</string>
+    <string name="photos_filter_jpeg">JPEG</string>
+    <string name="photos_filter_raw">RAF</string>
+    <string name="photos_filter_video">Films</string>
+    <string name="photos_filter_shown">Showing %1$s</string>
+    <string name="photos_raw_badge">RAW</string>
+    <string name="photos_raw_download">RAW · Download</string>
+    <string name="photos_raw_download_size">RAW · Download · %1$s</string>
+    <string name="photos_raw_downloading">RAW · %1$s</string>
+    <string name="photos_raw_waiting">RAW · Waiting…</string>
+    <string name="photos_selection_downloading_detail">Downloading %1$d of %2$d · %3$s</string>
+    <string name="photos_selection_stop">Stop downloading the selected photos</string>
 </resources>

@@ -2,6 +2,7 @@ package pl.mwgo.ffsync
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.mwgo.ffsync.FujiPtp.ObjectInfo
@@ -45,4 +46,202 @@ class CameraListingTest {
         assertEquals(known, CameraListing.decode(text, "AA:BB"))
         assertEquals(emptyMap<Int, ObjectInfo>(), CameraListing.decode(text, "CC:DD"))
     }
+
+    @Test
+    fun aQuickListingWithoutSizesIsTrustedByNameAndDate() {
+        val quick = info(10).copy(width = 0, height = 0, format = FujiPtp.FORMAT_JPEG)
+        assertTrue(CameraListing.trusted(mapOf(10 to quick), known))
+        assertFalse(CameraListing.trusted(mapOf(10 to quick.copy(captureDate = "20261120T100011")), known))
+        assertFalse(CameraListing.sameObject(quick, null))
+    }
+
+    // region Raw and JPEG of one shot
+
+    private fun photo(name: String, taken: Long, handle: Int? = 1, key: String = "AA|$taken|$name") =
+        CameraPhotos.Photo(key, handle, name, taken, null)
+
+    private val shot = 1_765_655_400_000L
+    private val raf = photo("DSCF0001.RAF", shot)
+
+    @Test
+    fun theJpegOfTheSameShotIsTheRawsSibling() {
+        val jpeg = photo("DSCF0001.JPG", shot + 1_000)
+        assertEquals(jpeg, CameraListing.siblingJpeg(raf, listOf(raf, jpeg, photo("DSCF0002.JPG", shot + 2_000))))
+        val earlier = photo("DSCF0001.JPG", shot - 5_000)
+        assertEquals(earlier, CameraListing.siblingJpeg(raf, listOf(earlier)))
+    }
+
+    @Test
+    fun rawOnlyHasNoSibling() {
+        assertNull(CameraListing.siblingJpeg(raf, listOf(raf, photo("DSCF0002.RAF", shot + 1_000))))
+        assertNull(CameraListing.siblingJpeg(raf, emptyList()))
+    }
+
+    @Test
+    fun anotherStemOrAnotherMomentIsNoSibling() {
+        assertNull(CameraListing.siblingJpeg(raf, listOf(photo("DSCF0002.JPG", shot))))
+        // The camera's numbers come round again: the same name, another day.
+        assertNull(CameraListing.siblingJpeg(raf, listOf(photo("DSCF0001.JPG", shot + 5_001))))
+        assertNull(CameraListing.siblingJpeg(raf, listOf(photo("DSCF0001.JPG", shot - 86_400_000))))
+        assertNull(CameraListing.siblingJpeg(raf, listOf(photo("DSCF0001.JPG", 0))))
+        assertNull(CameraListing.siblingJpeg(raf.copy(taken = 0), listOf(photo("DSCF0001.JPG", 0))))
+    }
+
+    @Test
+    fun filmsEditsAndJpegsHaveNoSiblings() {
+        assertNull(CameraListing.siblingJpeg(raf, listOf(photo("DSCF0001.MOV", shot))))
+        assertNull(CameraListing.siblingJpeg(raf, listOf(photo("DSCF0001_edited.jpg", shot + 1, key = "edit|content://1"))))
+        val jpeg = photo("DSCF0001.JPG", shot)
+        assertNull(CameraListing.siblingJpeg(jpeg, listOf(raf, jpeg)))
+    }
+
+    @Test
+    fun theNearestSiblingWinsThenOneOnTheCamera() {
+        val near = photo("DSCF0001.JPG", shot, handle = null, key = "phone")
+        val far = photo("DSCF0001.JPG", shot + 3_000, key = "far")
+        assertEquals(near, CameraListing.siblingJpeg(raf, listOf(far, near)))
+        val onCamera = photo("DSCF0001.JPG", shot, handle = 9, key = "camera")
+        assertEquals(onCamera, CameraListing.siblingJpeg(raf, listOf(near, onCamera)))
+        // A copy of another name, as DSCF0001(1).JPG, is the same shot too.
+        val renamed = near.copy(filename = "DSCF0001(1).jpg")
+        assertEquals(renamed, CameraListing.siblingJpeg(raf, listOf(renamed)))
+    }
+
+    @Test
+    fun siblingsAreFoundForAWholeList() {
+        val jpeg1 = photo("DSCF0001.JPG", shot)
+        val raf2 = photo("DSCF0002.RAF", shot + 10_000)
+        val jpeg2 = photo("DSCF0002.JPG", shot + 10_000)
+        val raf3 = photo("DSCF0003.RAF", shot + 20_000)
+        val film = photo("DSCF0004.MOV", shot + 30_000)
+        val all = listOf(film, raf3, jpeg2, raf2, jpeg1, raf)
+        assertEquals(mapOf(raf.key to jpeg1, raf2.key to jpeg2), CameraListing.siblings(all))
+        assertEquals(emptyMap<String, CameraPhotos.Photo>(), CameraListing.siblings(listOf(raf, raf2)))
+    }
+
+    // endregion
+
+    // region Asking about each picture
+
+    private class Clock {
+        var ms = 0L
+    }
+
+    /** A reader whose quick and slow reads take [quickMs] and [slowMs] on [clock], counting each. */
+    private class Camera(val clock: Clock, val quickMs: (Int) -> Long = { 10 }, val slowMs: Long = 600, val quick: (Int) -> ObjectInfo? = ::listed) {
+        var quickCalls = 0
+        var slowCalls = 0
+
+        fun quickRead(handle: Int): ObjectInfo? {
+            quickCalls++
+            clock.ms += quickMs(quickCalls)
+            return quick(handle)
+        }
+
+        fun slowRead(handle: Int): ObjectInfo {
+            slowCalls++
+            clock.ms += slowMs
+            return listed(handle).copy(width = 7728, height = 5152)
+        }
+    }
+
+    private fun reader(enabled: Boolean, clock: Clock, notes: MutableList<String>) =
+        CameraListing.Reader(enabled, now = { clock.ms }, off = { notes += it })
+
+    @Test
+    fun theQuickWayIsCheckedOnceThenUsed() {
+        val clock = Clock()
+        val notes = mutableListOf<String>()
+        val camera = Camera(clock)
+        val reader = reader(true, clock, notes)
+        val first = reader.read(1, camera::quickRead, camera::slowRead)
+        // The first is read both ways, and the full answer kept.
+        assertEquals(7728, first.width)
+        (2..20).forEach { assertEquals(0, reader.read(it, camera::quickRead, camera::slowRead).width) }
+        assertTrue(reader.fast)
+        assertEquals(20, camera.quickCalls)
+        assertEquals(1, camera.slowCalls)
+        assertEquals(emptyList<String>(), notes)
+        assertEquals("20 by 0x9803 at 10 ms, 1 by GetObjectInfo at 600 ms", reader.summary())
+    }
+
+    @Test
+    fun aCameraWithoutTheQuickWayFallsBackForGood() {
+        val clock = Clock()
+        val notes = mutableListOf<String>()
+        val camera = Camera(clock, quick = { null })
+        val reader = reader(true, clock, notes)
+        (1..5).forEach { assertEquals(7728, reader.read(it, camera::quickRead, camera::slowRead).width) }
+        assertFalse(reader.fast)
+        assertEquals(1, camera.quickCalls)
+        assertEquals(5, camera.slowCalls)
+        assertEquals(1, notes.size)
+        assertTrue(notes[0].contains("placeholder date"))
+    }
+
+    @Test
+    fun aQuickAnswerDisagreeingWithTheFullOneIsGivenUp() {
+        val clock = Clock()
+        val notes = mutableListOf<String>()
+        val camera = Camera(clock, quick = { listed(it).copy(captureDate = "20261120T100000.5") })
+        val reader = reader(true, clock, notes)
+        (1..3).forEach { assertEquals(7728, reader.read(it, camera::quickRead, camera::slowRead).width) }
+        assertFalse(reader.fast)
+        assertEquals(1, camera.quickCalls)
+        assertEquals(1, notes.size)
+    }
+
+    @Test
+    fun aQuickWayNoQuickerIsGivenUpAfterAFewReads() {
+        val clock = Clock()
+        val notes = mutableListOf<String>()
+        // A slow first read, waking the camera, does not count; 750 ms each after it does.
+        val camera = Camera(clock, quickMs = { if (it == 1) 2_000 else 750 })
+        val reader = reader(true, clock, notes)
+        (1..10).forEach { reader.read(it, camera::quickRead, camera::slowRead) }
+        assertFalse(reader.fast)
+        assertEquals(1 + CameraListing.Reader.GUARD_READS, camera.quickCalls)
+        assertEquals(1, notes.size)
+        assertTrue(notes[0].contains("750 ms"))
+    }
+
+    @Test
+    fun aSlowFirstQuickReadAloneKeepsTheQuickWay() {
+        val clock = Clock()
+        val camera = Camera(clock, quickMs = { if (it == 1) 2_000 else 12 })
+        val reader = reader(true, clock, mutableListOf())
+        (1..10).forEach { reader.read(it, camera::quickRead, camera::slowRead) }
+        assertTrue(reader.fast)
+        assertEquals(1, camera.slowCalls)
+    }
+
+    @Test
+    fun turnedOffOnlyTheFullWayIsAsked() {
+        val clock = Clock()
+        val camera = Camera(clock)
+        val reader = reader(false, clock, mutableListOf())
+        (1..3).forEach { reader.read(it, camera::quickRead, camera::slowRead) }
+        assertEquals(0, camera.quickCalls)
+        assertEquals(3, camera.slowCalls)
+        assertEquals("3 by GetObjectInfo at 600 ms", reader.summary())
+    }
+
+    @Test
+    fun aDroppedLinkGoesThroughButNonsenseFallsBack() {
+        val clock = Clock()
+        val dropped = Camera(clock, quick = { throw java.net.SocketException("reset") })
+        val error = runCatching { reader(true, clock, mutableListOf()).read(1, dropped::quickRead, dropped::slowRead) }.exceptionOrNull()
+        assertTrue(error is java.net.SocketException)
+        assertEquals(0, dropped.slowCalls)
+        val garbled = Camera(clock, quick = { throw java.nio.BufferUnderflowException() })
+        val reader = reader(true, clock, mutableListOf())
+        assertEquals(7728, reader.read(1, garbled::quickRead, garbled::slowRead).width)
+        assertFalse(reader.fast)
+    }
+
+    // endregion
 }
+
+/** What a quick read tells of [handle]: no width or height. */
+private fun listed(handle: Int) =
+    ObjectInfo(handle, FujiPtp.FORMAT_JPEG, 1_000L, 0, 0, "DSCF%04d.JPG".format(handle), "20261120T1000%02d".format(handle % 60))

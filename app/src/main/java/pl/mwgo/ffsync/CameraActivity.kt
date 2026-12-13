@@ -100,6 +100,8 @@ class CameraActivity : ScreenActivity() {
         binding.intervalLayout.isEnabled = prefs.cameraGeoEnabled
         binding.rawSwitch.isChecked = prefs.cameraRaw
         binding.rawSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraRaw = checked }
+        binding.fastListSwitch.isChecked = prefs.cameraFastList
+        binding.fastListSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraFastList = checked }
         binding.diagnosticsHeader.setOnClickListener { openDiagnostics(!diagnosticsOpen) }
         binding.diagnosticsCopy.setOnClickListener { copyDiagnostics() }
         openDiagnostics(savedInstanceState?.getBoolean(STATE_DIAGNOSTICS) == true)

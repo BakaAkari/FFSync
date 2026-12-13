@@ -101,6 +101,28 @@ class FujiPtp private constructor(private val socket: Socket) {
 
     fun objectInfo(handle: Int): ObjectInfo = parseObjectInfo(handle, call(OC_GET_OBJECT_INFO, handle).data)
 
+    /**
+     * What [objectInfo] says of a picture, read property by property with
+     * GetObjectPropValue: on some bodies many times faster. Null where the
+     * camera does not answer so, or answers nonsense, as a date of "2": the
+     * listing then goes on with [objectInfo]. The date is asked first, so a
+     * camera that cannot is found out in one round trip. No width and height:
+     * nothing that reads a file trusts the listing's, it asks [objectInfo] again.
+     */
+    fun objectInfoFast(handle: Int): ObjectInfo? {
+        val date = transact(OC_GET_OBJECT_PROP_VALUE, handle, OPC_DATE_CREATED)
+        if (date.code != RC_OK) return null
+        val captureDate = parsePropString(date.data)
+        if (!isValidCaptureDate(captureDate)) return null
+        val name = transact(OC_GET_OBJECT_PROP_VALUE, handle, OPC_OBJECT_FILE_NAME)
+        if (name.code != RC_OK) return null
+        val filename = parsePropString(name.data)
+        if (filename.isBlank()) return null
+        val size = transact(OC_GET_OBJECT_PROP_VALUE, handle, OPC_OBJECT_SIZE)
+            .let { if (it.code == RC_OK) parsePropSize(it.data) else 0L }
+        return ObjectInfo(handle, inferFormat(filename), size, 0, 0, filename, captureDate)
+    }
+
 
     fun partial(handle: Int, offset: Long, size: Int): ByteArray =
         call(OC_GET_PARTIAL_OBJECT, handle, offset.toInt(), size).data
@@ -137,6 +159,11 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val OC_GET_DEVICE_PROP_VALUE = 0x1015
         const val OC_SET_DEVICE_PROP_VALUE = 0x1016
         const val OC_GET_PARTIAL_OBJECT = 0x101B
+        /** MTP's GetObjectPropValue: a handle and one of the OPC_ codes. */
+        const val OC_GET_OBJECT_PROP_VALUE = 0x9803
+        const val OPC_OBJECT_SIZE = 0xDC04
+        const val OPC_OBJECT_FILE_NAME = 0xDC07
+        const val OPC_DATE_CREATED = 0xDC08
         const val OC_FUJI_IMPORT_FOLDERS = 0x9050
         const val OC_FUJI_IMPORT_DATES = 0x9053
         const val OC_FUJI_EXTENSION_INFO = 0x9054
@@ -167,11 +194,36 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val FORMAT_QUICKTIME = 0x300D
         /** Fuji's own code for its RAF raws; some bodies list them as undefined 0x3800, known then by name. */
         const val FORMAT_RAF = 0xB103
+        const val FORMAT_UNDEFINED = 0x3800
 
         fun isVideoName(filename: String): Boolean =
             filename.endsWith(".MOV", ignoreCase = true) || filename.endsWith(".MP4", ignoreCase = true)
 
         fun isRawName(filename: String): Boolean = filename.endsWith(".RAF", ignoreCase = true)
+
+        /** The format code GetObjectInfo would give, from the name alone, as GetObjectPropValue is not asked for it. */
+        fun inferFormat(filename: String): Int = when {
+            isRawName(filename) -> FORMAT_RAF
+            isVideoName(filename) -> FORMAT_QUICKTIME
+            filename.endsWith(".JPG", ignoreCase = true) || filename.endsWith(".JPEG", ignoreCase = true) -> FORMAT_JPEG
+            else -> FORMAT_UNDEFINED
+        }
+
+        /** "20261213T195000" and longer; never the "2" some firmware answers for every picture. */
+        fun isValidCaptureDate(date: String): Boolean =
+            date.length >= 15 && date[8] == 'T' && (0 until 8).all { date[it].isAsciiDigit() } && (9 until 15).all { date[it].isAsciiDigit() }
+
+        private fun Char.isAsciiDigit() = this in '0'..'9'
+
+        /** A property's string: a count of UTF-16 characters, the closing zero among them, then those. */
+        fun parsePropString(data: ByteArray): String = le(data).ptpString()
+
+        /** An object's size: uint64 as MTP has it, or the uint32 of some bodies; 0 for anything shorter. */
+        fun parsePropSize(data: ByteArray): Long = when {
+            data.size >= 8 -> le(data).long
+            data.size >= 4 -> le(data).int.toLong() and 0xFFFFFFFFL
+            else -> 0L
+        }
 
         fun mimeType(filename: String): String = when {
             filename.endsWith(".MOV", ignoreCase = true) -> "video/quicktime"
@@ -233,6 +285,9 @@ class FujiPtp private constructor(private val socket: Socket) {
             }
             return ptp
         }
+
+        /** A session over [socket], connected and introduced already: for a camera played by a test. */
+        internal fun over(socket: Socket): FujiPtp = FujiPtp(socket)
 
         /**
          * Everything that has to be set before connecting. Bound to the camera's

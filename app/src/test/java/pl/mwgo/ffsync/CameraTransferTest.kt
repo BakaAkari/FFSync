@@ -216,6 +216,23 @@ class CameraTransferTest {
     }
 
     @Test
+    fun `keys asked for come down in their order, once, only those still missing`() {
+        val missing = setOf("a", "b", "d")
+        assertEquals(listOf("d", "a", "b"), CameraTransfer.pending(listOf("d", "a", "c", "a", "b"), missing))
+        assertEquals(emptyList<String>(), CameraTransfer.pending(listOf("c", "e"), missing))
+        assertEquals(emptyList<String>(), CameraTransfer.pending(emptyList(), missing))
+    }
+
+    @Test
+    fun `keys asked for while listed afresh are carried on where still listed`() {
+        // A batch from importKeys, after the link dropped: one picture deleted on the camera meanwhile, one brought down.
+        val keys = CameraTransfer.pending(listOf("k1", "k2", "k3", "k4"), setOf("k1", "k2", "k3", "k4"))
+        assertEquals(1, CameraTransfer.nextListed(keys, 1, listed = setOf("k1", "k2", "k4"), done = emptySet()))
+        assertEquals(3, CameraTransfer.nextListed(keys, 2, listed = setOf("k1", "k2", "k4")))
+        assertEquals(4, CameraTransfer.nextListed(keys, 2, listed = setOf("k1", "k2", "k4"), done = setOf("k4")))
+    }
+
+    @Test
     fun `megabytes are decimal, written the same in every language`() {
         val default = java.util.Locale.getDefault()
         try {

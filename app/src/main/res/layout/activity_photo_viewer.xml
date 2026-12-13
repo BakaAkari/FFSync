@@ -20,6 +20,16 @@
         android:clipToPadding="false"
         android:visibility="gone" />
 
+    <!-- Over the tiles, when the card holds more than one kind: all of them, or only the JPEGs, raws or films. -->
+    <LinearLayout
+        android:id="@+id/filterBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="12dp"
+        android:orientation="horizontal"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/emptyText"
         android:layout_width="wrap_content"
