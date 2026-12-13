@@ -1,3 +1,6 @@
+// androidx.security-crypto is deprecated with no replacement yet; the encrypted store is kept for the Wi-Fi passphrase.
+@file:Suppress("DEPRECATION")
+
 package pl.mwgo.ffsync
 
 import android.content.Context
@@ -13,7 +16,7 @@ import androidx.security.crypto.MasterKey
  */
 class Prefs(context: Context) {
 
-    private val prefs: SharedPreferences = createStore(context)
+    private val prefs: SharedPreferences = shared(context)
 
     /** Whether the notification follows the Fujifilm camera's Bluetooth link. */
     var cameraEnabled: Boolean
@@ -81,29 +84,54 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_CAMERA_FAST_LIST, true)
         set(value) = prefs.edit().putBoolean(KEY_CAMERA_FAST_LIST, value).apply()
 
+    /** Whether the app opens on the gallery's grid rather than the shutter screen. */
+    var openGalleryFirst: Boolean
+        get() = prefs.getBoolean(KEY_OPEN_GALLERY_FIRST, true)
+        set(value) = prefs.edit().putBoolean(KEY_OPEN_GALLERY_FIRST, value).apply()
+
+    /** Whether deleting in the gallery deletes the camera card's original too; off, the card is protected. */
+    var cameraDeleteAllowed: Boolean
+        get() = prefs.getBoolean(KEY_CAMERA_DELETE_ALLOWED, false)
+        set(value) = prefs.edit().putBoolean(KEY_CAMERA_DELETE_ALLOWED, value).apply()
+
     /** Whether reading the phone's other pictures was asked for once already. */
     var mediaReadAsked: Boolean
         get() = prefs.getBoolean(KEY_MEDIA_READ_ASKED, false)
         set(value) = prefs.edit().putBoolean(KEY_MEDIA_READ_ASKED, value).apply()
 
-    private fun createStore(context: Context): SharedPreferences = try {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "ffsync-secure",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    } catch (error: Exception) {
-        Log.w(TAG, "Encrypted preferences unavailable, using private preferences", error)
-        context.getSharedPreferences("ffsync", Context.MODE_PRIVATE)
-    }
-
     companion object {
         const val TAG = "FFSync"
+
+        /**
+         * One store for the process: opening the encrypted one reads the keystore,
+         * tens of milliseconds, and settings are read on the main thread.
+         */
+        @Volatile
+        private var store: SharedPreferences? = null
+
+        private fun shared(context: Context): SharedPreferences =
+            store ?: synchronized(this) {
+                store ?: createStore(context.applicationContext).also { store = it }
+            }
+
+        private fun createStore(context: Context): SharedPreferences = try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                "ffsync-secure",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "Encrypted preferences unavailable, using private preferences", error)
+            context.getSharedPreferences("ffsync", Context.MODE_PRIVATE)
+        }
+
+        private const val KEY_OPEN_GALLERY_FIRST = "openGalleryFirst"
+        private const val KEY_CAMERA_DELETE_ALLOWED = "cameraDeleteAllowed"
         private const val KEY_CAMERA_ENABLED = "cameraEnabled"
         private const val KEY_MEDIA_READ_ASKED = "mediaReadAsked"
         private const val KEY_CAMERA_ADDRESS = "cameraAddress"

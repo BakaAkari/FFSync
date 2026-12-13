@@ -102,6 +102,10 @@ class CameraActivity : ScreenActivity() {
         binding.rawSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraRaw = checked }
         binding.fastListSwitch.isChecked = prefs.cameraFastList
         binding.fastListSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraFastList = checked }
+        binding.galleryFirstSwitch.isChecked = prefs.openGalleryFirst
+        binding.galleryFirstSwitch.setOnCheckedChangeListener { _, checked -> prefs.openGalleryFirst = checked }
+        binding.cameraDeleteSwitch.isChecked = prefs.cameraDeleteAllowed
+        binding.cameraDeleteSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraDeleteAllowed = checked }
         binding.diagnosticsHeader.setOnClickListener { openDiagnostics(!diagnosticsOpen) }
         binding.diagnosticsCopy.setOnClickListener { copyDiagnostics() }
         openDiagnostics(savedInstanceState?.getBoolean(STATE_DIAGNOSTICS) == true)

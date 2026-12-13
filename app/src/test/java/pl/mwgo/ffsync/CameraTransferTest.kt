@@ -48,9 +48,22 @@ class CameraTransferTest {
     fun `a film ends at its size or an empty chunk, short chunks or not`() {
         assertEquals(Next.MORE, CameraTransfer.afterChunk(true, 1_000, 1_000, 5_000))
         assertEquals(Next.END, CameraTransfer.afterChunk(true, 1_000, 5_000, 5_000))
-        assertEquals(Next.END, CameraTransfer.afterChunk(true, 0, 3_000, 5_000))
+        // Nothing more while the size says more is due: cut short, not the end.
+        assertEquals(Next.TRUNCATED, CameraTransfer.afterChunk(true, 0, 3_000, 5_000))
+        assertEquals(Next.END, CameraTransfer.afterChunk(true, 0, 5_000, 5_000))
         // Without a size a film is read until the camera has nothing more.
         assertEquals(Next.MORE, CameraTransfer.afterChunk(true, 1_000, 1_000, 0))
+    }
+
+    @Test
+    fun `an empty read short of the size is a truncated transfer, not the end`() {
+        assertEquals(Next.TRUNCATED, CameraTransfer.afterChunk(false, 0, 0, 150_000_000))
+        assertEquals(Next.TRUNCATED, CameraTransfer.afterChunk(false, 0, 80_000_000, 150_000_000))
+        assertEquals(Next.TRUNCATED, CameraTransfer.afterChunk(true, 0, 0, 1_000))
+        // At or past the size, or with no size given, an empty read is the end.
+        assertEquals(Next.END, CameraTransfer.afterChunk(false, 0, 150_000_000, 150_000_000))
+        assertEquals(Next.END, CameraTransfer.afterChunk(false, 0, 150_000_100, 150_000_000))
+        assertEquals(Next.END, CameraTransfer.afterChunk(false, 0, 0, 0))
     }
 
     // region Getting back on a dropped link
@@ -196,6 +209,36 @@ class CameraTransferTest {
         assertEquals("0%", CameraTransfer.describe(progress(0, 120_000_000)))
         assertEquals("0.0 MB", CameraTransfer.describe(progress(0, 0)))
         assertEquals("100% · 0.5 MB/s", CameraTransfer.describe(progress(130, 100, 500_000.0)))
+    }
+
+    @Test
+    fun `time left is what remains at the current speed, rounded up`() {
+        assertEquals(6L, CameraTransfer.etaSeconds(progress(42_000_000, 100_000_000, 10_000_000.0)))
+        assertEquals(4L, CameraTransfer.etaSeconds(progress(60_000_000, 100_000_000, 10_000_000.0)))
+        assertEquals(1L, CameraTransfer.etaSeconds(progress(99_999_999, 100_000_000, 10_000_000.0)))
+        assertEquals(0L, CameraTransfer.etaSeconds(progress(100_000_000, 100_000_000, 10_000_000.0)))
+        assertEquals(0L, CameraTransfer.etaSeconds(progress(130, 100, 5.0)))
+        assertNull(CameraTransfer.etaSeconds(progress(10, 0, 10.0)))
+        assertNull(CameraTransfer.etaSeconds(progress(10, 100, 0.0)))
+    }
+
+    @Test
+    fun `time left reads in seconds, then minutes and seconds`() {
+        assertEquals("0s", CameraTransfer.formatEta(0))
+        assertEquals("18s", CameraTransfer.formatEta(18))
+        assertEquals("59s", CameraTransfer.formatEta(59))
+        assertEquals("1m 0s", CameraTransfer.formatEta(60))
+        assertEquals("1m 12s", CameraTransfer.formatEta(72))
+        assertEquals("61m 1s", CameraTransfer.formatEta(3_661))
+        assertEquals("0s", CameraTransfer.formatEta(-5))
+    }
+
+    @Test
+    fun `progress with time left adds it only when known`() {
+        assertEquals("42% · 28.4 MB/s · 3s", CameraTransfer.describeWithEta(progress(42_000_000, 100_000_000, 28_400_000.0)))
+        assertEquals("28% · 1.0 MB/s · 1m 12s", CameraTransfer.describeWithEta(progress(28_000_000, 100_000_000, 1_000_000.0)))
+        assertEquals("48.2 MB · 12.4 MB/s", CameraTransfer.describeWithEta(progress(48_200_000, 0, 12_400_000.0)))
+        assertEquals("0%", CameraTransfer.describeWithEta(progress(0, 120_000_000)))
     }
 
     @Test

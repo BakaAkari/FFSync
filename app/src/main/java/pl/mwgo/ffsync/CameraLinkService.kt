@@ -51,6 +51,9 @@ class CameraLinkService : Service() {
     private var busy = false
     private val stuck = Runnable { Log.w(Prefs.TAG, "Camera did not answer, moving on"); done() }
     private val tick = Runnable { sync() }
+    /** Coming back after the link dropped, see [lost]; cancelled by [wakeNow]. */
+    private val reconnectLink = Runnable { if (gatt == null) connect() }
+    private var inForeground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -74,7 +77,8 @@ class CameraLinkService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat(status())
+        // Every startForegroundService wants its own startForeground, promoted already or not.
+        startForegroundCompat(status(), promote = true)
         if (gatt == null) connect()
         return START_NOT_STICKY
     }
@@ -108,6 +112,7 @@ class CameraLinkService : Service() {
         onChange?.invoke()
         // The camera may still be on: the plain notification takes over the same id.
         stopForeground(STOP_FOREGROUND_DETACH)
+        inForeground = false
         FujifilmCamera.refresh(this, startLink = false)
         super.onDestroy()
     }
@@ -481,11 +486,23 @@ class CameraLinkService : Service() {
             // the transfer, with the notification, and keeps trying to come back.
             CameraPhotos.active -> {
                 startForegroundCompat(status())
-                main.postDelayed({ if (gatt == null) connect() }, WIFI_RECONNECT_MS)
+                main.postDelayed(reconnectLink, WIFI_RECONNECT_MS)
             }
             !wasConnected && attempts < MAX_ATTEMPTS && prefs.cameraNearby ->
-                main.postDelayed({ connect() }, RETRY_DELAY_MS)
+                main.postDelayed(reconnectLink, RETRY_DELAY_MS)
             else -> stopSelf()
+        }
+    }
+
+    /**
+     * The link wanted back at once, from any thread: a transfer rejoining the
+     * camera's Wi-Fi needs Bluetooth to wake its access point first, and would
+     * otherwise wait out [WIFI_RECONNECT_MS].
+     */
+    fun wakeNow() {
+        main.post {
+            main.removeCallbacks(reconnectLink)
+            if (!ready && gatt == null) connect()
         }
     }
 
@@ -587,12 +604,27 @@ class CameraLinkService : Service() {
         )
     }
 
-    private fun startForegroundCompat(text: String) {
+    /**
+     * Promoted once; later only the notification is updated. Android 14 and later
+     * refuse a connected-device service without the permissions it lists, with
+     * an exception that would otherwise end the app.
+     */
+    private fun startForegroundCompat(text: String, promote: Boolean = false) {
         val notification = FujifilmCamera.notification(this, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(FujifilmCamera.NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(FujifilmCamera.NOTIFICATION_ID, notification)
+        if (inForeground && !promote) {
+            runCatching { getSystemService(android.app.NotificationManager::class.java)?.notify(FujifilmCamera.NOTIFICATION_ID, notification) }
+            return
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(FujifilmCamera.NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(FujifilmCamera.NOTIFICATION_ID, notification)
+            }
+            inForeground = true
+        }.onFailure {
+            Log.w(Prefs.TAG, "Could not run the camera link in the foreground", it)
+            stopSelf()
         }
     }
 

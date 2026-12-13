@@ -109,6 +109,21 @@ class ShutterActivity : ScreenActivity() {
         }
         // Nothing to talk to yet: the first start goes straight to choosing the camera.
         if (savedInstanceState == null && prefs.cameraAddress.isEmpty()) openSettings()
+        // Started from the launcher, the gallery may be the first screen instead; this one is
+        // then reached from its header, and Back from the tiles leaves the app.
+        if (savedInstanceState == null && prefs.cameraAddress.isNotEmpty() && prefs.openGalleryFirst &&
+            intent.action == Intent.ACTION_MAIN &&
+            !intent.getBooleanExtra(EXTRA_CONNECT, false) && !intent.getBooleanExtra(EXTRA_SHUTTER, false)
+        ) {
+            withMediaRead {
+                startActivity(
+                    Intent(this, PhotoViewerActivity::class.java)
+                        .putExtra(PhotoViewerActivity.EXTRA_GRID, true)
+                        .putExtra(PhotoViewerActivity.EXTRA_HOME, true)
+                )
+                finish()
+            }
+        }
         binding.xappButton.visibility =
             if (packageManager.getLaunchIntentForPackage("com.fujifilm.xapp") != null) View.VISIBLE else View.GONE
     }
@@ -426,6 +441,8 @@ class ShutterActivity : ScreenActivity() {
     companion object {
         /** Opened to join the camera's Wi-Fi straight away. */
         const val EXTRA_CONNECT = "connect"
+        /** Opened for the shutter itself, from the gallery: never sent on to the gallery. */
+        const val EXTRA_SHUTTER = "shutter"
         private const val HINT_TICK_MS = 60_000L
         private const val HINT_FRESH_MS = 5 * 60_000L
         /** The surroundings set by hand, for the spot they were set at. */

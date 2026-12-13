@@ -27,7 +27,8 @@ internal object CameraTransfer {
         return if (size > 0 && offset > size) 0 else offset
     }
 
-    enum class Next { MORE, END, PROBE }
+    /** [TRUNCATED]: nothing came while the size says more is due; the partial file is kept for a retry. */
+    enum class Next { MORE, END, PROBE, TRUNCATED }
 
     /**
      * After a chunk of [chunk] bytes that brought the download to [offset].
@@ -36,7 +37,7 @@ internal object CameraTransfer {
      * that does not end exactly there is followed by one more read.
      */
     fun afterChunk(isVideo: Boolean, chunk: Int, offset: Long, size: Long): Next = when {
-        chunk == 0 -> Next.END
+        chunk == 0 -> if (size > 0 && offset < size) Next.TRUNCATED else Next.END
         isVideo -> if (size > 0 && offset >= size) Next.END else Next.MORE
         chunk >= FujiPtp.CHUNK -> Next.MORE
         size > 0 && offset == size -> Next.END
@@ -160,6 +161,26 @@ internal object CameraTransfer {
     fun describe(progress: TransferProgress): String {
         val amount = if (progress.totalBytes > 0) "${percent(progress)}%" else megabytes(progress.bytesDone.toDouble())
         return if (progress.bytesPerSecond > 0) "$amount · ${megabytes(progress.bytesPerSecond)}/s" else amount
+    }
+
+    /** Seconds left at the current speed, or null with no size or speed to go by. */
+    fun etaSeconds(progress: TransferProgress): Long? {
+        if (progress.totalBytes <= 0 || progress.bytesPerSecond <= 0) return null
+        val left = (progress.totalBytes - progress.bytesDone).coerceAtLeast(0)
+        return kotlin.math.ceil(left / progress.bytesPerSecond).toLong()
+    }
+
+    /** "18s", or "1m 12s" from a minute on. */
+    fun formatEta(seconds: Long): String {
+        val s = seconds.coerceAtLeast(0)
+        return if (s < 60) "${s}s" else "${s / 60}m ${s % 60}s"
+    }
+
+    /** [describe] with the time left: "42% · 28.4 MB/s · 4s"; as [describe] while that is unknown. */
+    fun describeWithEta(progress: TransferProgress): String {
+        val base = describe(progress)
+        val eta = etaSeconds(progress) ?: return base
+        return "$base · ${formatEta(eta)}"
     }
 
     /** Of the file; a photo's size is not to be trusted, so never past 100. */

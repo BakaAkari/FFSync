@@ -225,4 +225,27 @@
     <string name="photos_raw_waiting">RAW · Waiting…</string>
     <string name="photos_selection_downloading_detail">Downloading %1$d of %2$d · %3$s</string>
     <string name="photos_selection_stop">Stop downloading the selected photos</string>
+    <string name="camera_gallery_first_switch">Open gallery on launch</string>
+    <string name="camera_gallery_first_explanation">Go straight to the photo grid when opening the app; switch to remote shutter or camera settings from the gallery bar.</string>
+    <string name="camera_delete_switch">Also delete from camera card</string>
+    <string name="camera_delete_explanation">Off by default to protect originals on the camera card: deleting in the gallery only moves the phone copy to trash. Turn on to permanently delete from the camera card too.</string>
+    <string name="photos_nav_shutter">Remote shutter</string>
+    <string name="photos_nav_settings">Camera settings</string>
+    <string name="photos_back_to_grid">Back to gallery</string>
+    <string name="photos_action_download">Download</string>
+    <string name="photos_action_share">Share</string>
+    <string name="photos_action_edit">Edit</string>
+    <string name="photos_action_info">Details</string>
+    <string name="photos_action_delete">Delete</string>
+    <string name="photos_link_connect">Connect</string>
+    <string name="photos_link_connecting">Connecting…</string>
+    <string name="photos_link_connected">Connected</string>
+    <string name="photos_link_reconnecting">Reconnecting…</string>
+    <string name="photos_full_download">Download original</string>
+    <string name="photos_full_download_size">Download original · %1$s</string>
+    <string name="photos_full_downloading">Original · %1$s</string>
+    <string name="photos_full_waiting">Original · Waiting…</string>
+    <string name="photos_card_protected">Card protection is on: photos only on the camera can\'t be deleted. Change this in camera settings.</string>
+    <string name="photos_delete_message_protected">Only moved to the phone\'s trash; the originals on the camera card are not deleted.</string>
+    <string name="photos_delete_kept_on_camera">%1$d photo(s) only on the camera will be kept.</string>
 </resources>

@@ -44,15 +44,19 @@
         app:tint="#E6FFFFFF"
         xmlns:app="http://schemas.android.com/apk/res-auto" />
 
-    <!-- A raw still only on the camera shows the JPEG inside it; the raw itself comes down only when asked. -->
+    <!--
+        A photo still only on the camera shows its preview, a raw the JPEG inside
+        it; the original comes down only when asked. Lifted above the action bar
+        from the code.
+    -->
     <com.google.android.material.button.MaterialButton
-        android:id="@+id/rawDownload"
+        android:id="@+id/fullDownload"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="56dp"
-        android:backgroundTint="#99000000"
-        android:minHeight="40dp"
+        android:layout_marginBottom="16dp"
+        android:backgroundTint="#B3000000"
+        android:minHeight="48dp"
         android:textColor="#FFFFFFFF"
         android:textSize="13sp"
         android:visibility="gone"

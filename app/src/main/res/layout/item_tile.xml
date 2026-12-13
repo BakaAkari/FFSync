@@ -34,11 +34,11 @@
         android:layout_gravity="top|end"
         android:layout_margin="4dp"
         android:background="@drawable/bg_badge"
-        android:paddingHorizontal="4dp"
+        android:paddingHorizontal="5dp"
         android:paddingVertical="1dp"
         android:text="@string/photos_raw_badge"
-        android:textColor="#F2FFFFFF"
-        android:textSize="9sp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="11sp"
         android:textStyle="bold"
         android:visibility="gone" />
 

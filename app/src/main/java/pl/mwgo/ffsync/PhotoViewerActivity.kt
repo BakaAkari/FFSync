@@ -40,9 +40,10 @@ import java.util.concurrent.Executors
  * details. Pinched in past its
  * whole size, a picture gives way to tiles under their dates, two, four or six
  * to a row.
- * A picture not imported yet is imported as soon as it is shown, its small
- * preview standing in meanwhile; a raw shows the JPEG inside it, and comes
- * down only when asked to, being a hundred megabytes.
+ * A picture not imported yet shows the camera's preview, a raw the JPEG inside
+ * it; the original, tens of megabytes for a JPEG and a hundred or two for a
+ * raw, comes down only when asked to, by its button or the action bar.
+ * A tap shows or hides the bars above and below the picture.
  */
 class PhotoViewerActivity : ScreenActivity() {
 
@@ -72,14 +73,24 @@ class PhotoViewerActivity : ScreenActivity() {
     /** Thrown away but still undoable; out of every list meanwhile. */
     private var pendingTrash: CameraPhotos.Photo? = null
     private var undo: Snackbar? = null
-    private var captionShown = true
+    /** Whether the bars over a single picture are shown; a tap toggles them. */
+    private var chromeShown = true
+    /** Whether the camera is on, so its status is shown. */
+    private var linkOn = false
+    /** The app's first screen, with nothing under it: the shutter is opened, not gone back to. */
+    private var home = false
+    /** Window insets: status bar or cutout above, navigation bar below and at the sides. */
+    private var insetTop = 0
+    private var insetBottom = 0
+    private var insetLeft = 0
+    private var insetRight = 0
     /** A picture the editor wrote over: shown again from its file, not from memory. */
     private var stale: String? = null
 
     /** The film being brought down from the camera to be played, so a redraw does not offer to play it again. */
     private var fetchingVideo: String? = null
-    /** The raw being brought down on its own, asked for with its button. */
-    private var fetchingRaw: String? = null
+    /** Pictures being brought down on their own, asked for with their button or the action bar. */
+    private val fetchingKeys = mutableSetOf<String>()
     private val editor = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
         val written = result.data?.data ?: return@registerForActivityResult
         photos.firstOrNull { it.uri == written }?.let { overwritten ->
@@ -172,6 +183,9 @@ class PhotoViewerActivity : ScreenActivity() {
         onBackPressedDispatcher.addCallback(this, leaveSelection)
         onBackPressedDispatcher.addCallback(this, leaveInfo)
         binding.infoScrim.setOnClickListener { closeInfo() }
+        home = intent.getBooleanExtra(EXTRA_HOME, false)
+        applyInsets()
+        wireChrome()
         // While the selection comes down, the cross stops that at the end of the chunk being read.
         binding.selectionClose.setOnClickListener { if (downloadingSelection) CameraPhotos.stopImport() else endSelection() }
         binding.selectionDownload.setOnClickListener { downloadSelection() }
@@ -189,6 +203,17 @@ class PhotoViewerActivity : ScreenActivity() {
             override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) = updateToNewest()
         })
         binding.toNewest.setOnClickListener { scrollToNewest() }
+        // The tiles start below the header, whatever its height with or without the filters.
+        binding.gridTopBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) layoutGridRoom()
+        }
+        binding.viewerBottomBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) layoutBottomRoom()
+        }
+        binding.selectionBar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) layoutBottomRoom()
+        }
+        updateChrome(animate = false)
         val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             private var total = 1f
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -270,20 +295,7 @@ class PhotoViewerActivity : ScreenActivity() {
     /** Shown once the tiles are a screen or more away from the newest. */
     private fun updateToNewest() {
         val away = binding.grid.visibility == View.VISIBLE && binding.grid.computeVerticalScrollOffset() > binding.grid.height
-        val button = binding.toNewest
-        if (away == (button.visibility == View.VISIBLE && button.tag != HIDING)) return
-        button.animate().cancel()
-        if (away) {
-            button.tag = null
-            button.visibility = View.VISIBLE
-            button.animate().alpha(1f).setDuration(ANIMATION_MS).start()
-        } else {
-            button.tag = HIDING
-            button.animate().alpha(0f).setDuration(ANIMATION_MS).withEndAction {
-                button.visibility = View.GONE
-                button.tag = null
-            }.start()
-        }
+        fade(binding.toNewest, away)
     }
 
     private fun scrollToNewest() {
@@ -399,7 +411,7 @@ class PhotoViewerActivity : ScreenActivity() {
         showNote()
         updateCameraLink()
         if (downloadingSelection) updateSelectionBar()
-        binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.showRawDownload() }
+        showDownloads()
     }
 
     /**
@@ -426,17 +438,16 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun updateCameraLink() {
         val state = CameraPhotos.state
         // On as the camera notification says, though Bluetooth may lag after a session on Wi-Fi.
-        val on = CameraLinkService.instance?.ready == true || CameraPhotos.active ||
+        linkOn = CameraLinkService.instance?.ready == true || CameraPhotos.active ||
             (FujifilmCamera.isWatched(this) && FujifilmCamera.isOn(this))
-        binding.cameraLinkBox.visibility = if (on) View.VISIBLE else View.GONE
         val joined = state is CameraPhotos.State.Ready || state is CameraPhotos.State.Busy
         binding.cameraLink.setImageResource(if (joined) R.drawable.ic_wifi else R.drawable.ic_wifi_off)
         binding.cameraLink.imageTintList = android.content.res.ColorStateList.valueOf(
             if (state is CameraPhotos.State.Ready) LINK_ACCENT else android.graphics.Color.WHITE,
         )
-        binding.cameraLink.contentDescription = getString(if (joined) R.string.photos_camera_disconnect else R.string.photos_camera_connect)
+        binding.cameraLinkBox.contentDescription = getString(if (joined) R.string.photos_camera_disconnect else R.string.photos_camera_connect)
         // Joining brings down everything still only on the camera; leaving stops that.
-        binding.cameraLink.setOnClickListener {
+        binding.cameraLinkBox.setOnClickListener {
             when {
                 // Stopped at the end of the chunk being read, then left; a cut mid-transfer upsets the camera.
                 CameraPhotos.downloading -> CameraPhotos.stopImport()
@@ -447,28 +458,51 @@ class PhotoViewerActivity : ScreenActivity() {
             refresh()
         }
 
-        val ring = binding.cameraLinkProgress
         val transfer = CameraPhotos.importing?.takeIf { !CameraPhotos.reconnecting }
+        val moving = CameraPhotos.progress?.takeIf { !CameraPhotos.reconnecting }
+        binding.cameraLinkLabel.text = when {
+            CameraPhotos.reconnecting -> getString(R.string.photos_link_reconnecting)
+            transfer != null && transfer.second > 1 -> {
+                val rate = moving?.takeIf { it.bytesPerSecond > 0 }?.let { "${CameraTransfer.megabytes(it.bytesPerSecond)}/s" }
+                listOfNotNull("${transfer.first + 1}/${transfer.second}", rate).joinToString(" · ")
+            }
+            moving != null -> CameraTransfer.describeWithEta(moving)
+            state is CameraPhotos.State.Busy -> getString(R.string.photos_link_connecting)
+            state is CameraPhotos.State.Ready -> getString(R.string.photos_link_connected)
+            else -> getString(R.string.photos_link_connect)
+        }
+
+        // The whole import, the picture under way counted by its part, so a long one does not leave the ring standing.
+        val overall = transfer?.let { (index, count) ->
+            val part = moving?.let(CameraTransfer::percent) ?: 0
+            ((index + part / 100.0) * 100 / count).toInt().coerceIn(0, 100)
+        }
+        val ring = binding.cameraLinkProgress
         when {
-            transfer != null -> {
-                if (ring.isIndeterminate) {
-                    ring.visibility = View.INVISIBLE
-                    ring.isIndeterminate = false
-                }
-                ring.visibility = View.VISIBLE
-                // The picture under way counted by its part, so a long one does not leave the ring standing.
-                val part = CameraPhotos.progress?.let(CameraTransfer::percent) ?: 0
-                ring.setProgressCompat(((transfer.first + part / 100.0) * 100 / transfer.second).toInt().coerceIn(0, 100), true)
-            }
-            state is CameraPhotos.State.Busy -> {
-                if (!ring.isIndeterminate) {
-                    ring.visibility = View.INVISIBLE
-                    ring.isIndeterminate = true
-                }
-                ring.visibility = View.VISIBLE
-            }
+            overall != null -> indicate(ring, overall)
+            state is CameraPhotos.State.Busy || moving != null -> indicate(ring, moving?.takeIf { it.totalBytes > 0 }?.let(CameraTransfer::percent))
             else -> ring.visibility = View.INVISIBLE
         }
+        binding.cameraLink.visibility = if (ring.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+
+        val line = binding.transferProgressBar
+        when {
+            moving == null -> line.visibility = View.INVISIBLE
+            transfer != null && transfer.second > 1 && overall != null -> indicate(line, overall)
+            else -> indicate(line, moving.takeIf { it.totalBytes > 0 }?.let(CameraTransfer::percent))
+        }
+        updateChrome()
+    }
+
+    /** Shown filling to [percent], or turning without one; the mode is changed only while out of sight, as the indicator demands. */
+    private fun indicate(indicator: com.google.android.material.progressindicator.BaseProgressIndicator<*>, percent: Int?) {
+        val indeterminate = percent == null
+        if (indicator.isIndeterminate != indeterminate) {
+            indicator.visibility = View.INVISIBLE
+            indicator.isIndeterminate = indeterminate
+        }
+        indicator.visibility = View.VISIBLE
+        if (percent != null) indicator.setProgressCompat(percent, true)
     }
 
     private fun currentPhoto(): CameraPhotos.Photo? {
@@ -483,14 +517,240 @@ class PhotoViewerActivity : ScreenActivity() {
             DateUtils.formatDateTime(this, it.taken, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
         }
         binding.caption.text = listOfNotNull(photo?.filename?.substringBeforeLast('.'), date).joinToString(" · ")
-        val single = binding.grid.visibility != View.VISIBLE
-        binding.caption.visibility = if (photo == null || !captionShown || !single) View.GONE else View.VISIBLE
+        updateViewerBar()
+        updateChrome()
     }
 
-    fun toggleCaption() {
-        captionShown = !captionShown
-        updateCaption()
+    /** A tap on the picture: the bars above and below it, and the camera's status, fade in or out together. */
+    fun toggleViewerChrome() {
+        chromeShown = !chromeShown
+        updateChrome()
     }
+
+    // region Bars and insets
+
+    private val single: Boolean get() = binding.grid.visibility != View.VISIBLE
+
+    /** Clear of the status bar, the punch hole and the navigation bar, whichever way the phone is held. */
+    private fun applyInsets() {
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            insetTop = bars.top
+            insetBottom = bars.bottom
+            insetLeft = bars.left
+            insetRight = bars.right
+            binding.viewerTopBar.updatePadding(left = bars.left + dp(4), top = bars.top, right = bars.right + dp(4))
+            binding.gridTopBar.updatePadding(left = bars.left, top = bars.top, right = bars.right)
+            binding.viewerBottomBar.updatePadding(left = bars.left + dp(4), right = bars.right + dp(4), bottom = bars.bottom + dp(4))
+            binding.selectionBar.updatePadding(left = bars.left + dp(8), right = bars.right + dp(8), bottom = bars.bottom + dp(6))
+            (binding.cameraLinkBox.layoutParams as ViewGroup.MarginLayoutParams).let {
+                it.topMargin = bars.top + dp(8)
+                it.marginEnd = bars.right + dp(8)
+                binding.cameraLinkBox.layoutParams = it
+            }
+            (binding.transferProgressBar.layoutParams as ViewGroup.MarginLayoutParams).let {
+                it.topMargin = bars.top
+                binding.transferProgressBar.layoutParams = it
+            }
+            binding.grid.updatePadding(left = bars.left, right = bars.right)
+            layoutGridRoom()
+            layoutBottomRoom()
+            insets
+        }
+    }
+
+    private fun wireChrome() {
+        binding.viewerBack.setOnClickListener { showGrid() }
+        binding.viewerDownload.setOnClickListener { currentPhoto()?.let { downloadOne(it) } }
+        binding.viewerShare.setOnClickListener { shareCurrent() }
+        binding.viewerEdit.setOnClickListener { editCurrent() }
+        binding.viewerInfo.setOnClickListener { openInfoForCurrent() }
+        binding.viewerDelete.setOnClickListener { deleteCurrent() }
+        binding.navShutter.setOnClickListener {
+            // Opened from the shutter screen, it is still there underneath.
+            if (home) {
+                startActivity(android.content.Intent(this, ShutterActivity::class.java).putExtra(ShutterActivity.EXTRA_SHUTTER, true))
+            } else {
+                finish()
+            }
+        }
+        binding.navSettings.setOnClickListener { startActivity(android.content.Intent(this, CameraActivity::class.java)) }
+    }
+
+    /**
+     * Over one picture the bars and the camera's status follow the tap, and
+     * give way to a drag or the details; over the tiles the header stays.
+     */
+    private fun updateChrome(animate: Boolean = true) {
+        val onPicture = single
+        val bars = onPicture && chromeShown && dragWay == 0 && infoImage == null && currentPhoto() != null
+        fade(binding.viewerTopBar, bars, animate)
+        fade(binding.viewerBottomBar, bars, animate)
+        fade(binding.gridTopBar, !onPicture, animate, hidden = View.INVISIBLE)
+        fade(binding.cameraLinkBox, linkOn && (if (onPicture) bars else true), animate)
+        layoutBottomRoom()
+    }
+
+    /** In or out of sight; [hidden] is what it becomes once out, INVISIBLE to keep its room. */
+    private fun fade(view: View, show: Boolean, animate: Boolean = true, hidden: Int = View.GONE) {
+        val showing = view.visibility == View.VISIBLE && view.tag != HIDING
+        if (show == showing) return
+        view.animate().cancel()
+        if (show) {
+            view.tag = null
+            if (view.visibility != View.VISIBLE) {
+                view.alpha = if (animate) 0f else 1f
+                view.visibility = View.VISIBLE
+            }
+            if (animate) view.animate().alpha(1f).setDuration(ANIMATION_MS).start() else view.alpha = 1f
+        } else if (animate) {
+            view.tag = HIDING
+            view.animate().alpha(0f).setDuration(ANIMATION_MS).withEndAction {
+                view.visibility = hidden
+                view.tag = null
+            }.start()
+        } else {
+            view.tag = null
+            view.alpha = 0f
+            view.visibility = hidden
+        }
+    }
+
+    /** The first tiles and the button back to the newest just below the header. */
+    private fun layoutGridRoom() {
+        val room = binding.gridTopBar.height.takeIf { it > 0 } ?: (insetTop + dp(HEADER_DP))
+        if (binding.grid.paddingTop != room) binding.grid.updatePadding(top = room)
+        binding.toNewest.translationY = room.toFloat()
+    }
+
+    /** What the bars at the bottom cover, the navigation bar included. */
+    private fun bottomRoom(): Int {
+        val bottomBar = binding.viewerBottomBar
+        return when {
+            single && bottomBar.visibility == View.VISIBLE && bottomBar.tag != HIDING -> maxOf(bottomBar.height, insetBottom)
+            !single && selecting -> maxOf(binding.selectionBar.height, insetBottom)
+            else -> insetBottom
+        }
+    }
+
+    /** The note, the trash and the download button above whatever covers the bottom; the last tiles can be scrolled out from under it. */
+    private fun layoutBottomRoom() {
+        val room = bottomRoom().toFloat()
+        if (binding.stateText.translationY != -room) binding.stateText.animate().translationY(-room).setDuration(ANIMATION_MS).start()
+        binding.trashTarget.translationY = -insetBottom.toFloat()
+        val gridBottom = if (selecting) maxOf(binding.selectionBar.height, insetBottom) else insetBottom
+        if (binding.grid.paddingBottom != gridBottom) binding.grid.updatePadding(bottom = gridBottom)
+        binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.liftAbove(room) }
+    }
+
+    /** What the action bar offers for the picture shown. */
+    private fun updateViewerBar() {
+        val photo = currentPhoto()
+        val remote = photo != null && photo.uri == null && !photo.isVideo
+        enable(binding.viewerDownload, remote && photo?.key !in fetchingKeys)
+        enable(binding.viewerShare, photo != null && (photo.uri != null || CameraPhotos.reachable))
+        enable(binding.viewerEdit, photo?.uri != null && !photo.isRaw && !photo.isVideo)
+        enable(binding.viewerInfo, photo != null)
+        // Always tappable: on a protected card it says why a picture only on the camera stays.
+        enable(binding.viewerDelete, photo != null)
+    }
+
+    private fun enable(view: View, on: Boolean) {
+        view.isEnabled = on
+        view.alpha = if (on) 1f else DISABLED_ALPHA
+    }
+
+    /** At the bottom of the screen, above a bar shown there. */
+    private fun snack(text: CharSequence, length: Int = Snackbar.LENGTH_LONG): Snackbar =
+        Snackbar.make(binding.root, text, length).apply {
+            // A tap may hide the bar meanwhile: the snackbar follows it down.
+            isAnchorViewLayoutListenerEnabled = true
+            when {
+                single && binding.viewerBottomBar.visibility == View.VISIBLE -> anchorView = binding.viewerBottomBar
+                !single && selecting -> anchorView = binding.selectionBar
+            }
+        }
+
+    private fun pageFor(key: String?): Page? = binding.pager.children
+        .mapNotNull { binding.pager.getChildViewHolder(it) as? Page }
+        .firstOrNull { it.boundKey == key }
+
+    /** The details sheet for the picture shown, as dragging it up opens it. */
+    private fun openInfoForCurrent() {
+        val photo = currentPhoto() ?: return
+        val page = pageFor(photo.key) ?: return
+        if (infoAnimator?.isRunning == true || infoImage != null) return
+        prepareInfo(page.image, photo)
+        updateChrome()
+        binding.infoPanel.post { animateInfo(page.image, 1f) }
+    }
+
+    private fun editCurrent() {
+        val photo = currentPhoto()?.takeUnless { it.isVideo || it.isRaw } ?: return
+        val uri = photo.uri ?: return
+        editor.launch(PhotoEditorActivity.intent(this, uri))
+    }
+
+    /** One picture to another app, brought down first if it is only on the camera. */
+    private fun shareCurrent() {
+        val photo = currentPhoto() ?: return
+        val uri = photo.uri
+        when {
+            uri != null -> share(listOf(uri), listOf(photo))
+            CameraPhotos.reachable -> downloadOne(photo) { fetched -> share(listOf(fetched), listOf(photo.copy(uri = fetched))) }
+            else -> snack(getString(R.string.photos_switch_camera_on)).show()
+        }
+    }
+
+    /** Into the trash with an undo, as dragging it down does; a picture only on a protected card stays. */
+    private fun deleteCurrent() {
+        val photo = currentPhoto() ?: return
+        if (!canThrowAway(photo)) return
+        throwAway(photo)
+    }
+
+    /** False, and says why, for a picture only on the camera while its card is protected. */
+    private fun canThrowAway(photo: CameraPhotos.Photo): Boolean {
+        if (photo.uri != null || Prefs(this).cameraDeleteAllowed) return true
+        snack(getString(R.string.photos_card_protected)).show()
+        return false
+    }
+
+    /**
+     * The original of one picture, on its own: several may be asked for, each
+     * with its button showing how far it has come. [then] with its copy.
+     */
+    private fun downloadOne(photo: CameraPhotos.Photo, then: ((Uri) -> Unit)? = null) {
+        if (photo.uri != null) {
+            then?.invoke(photo.uri)
+            return
+        }
+        if (photo.key in fetchingKeys) return
+        if (!CameraPhotos.reachable) {
+            snack(getString(R.string.photos_switch_camera_on)).show()
+            return
+        }
+        fetchingKeys += photo.key
+        showDownloads()
+        CameraPhotos.fetch(this, photo) { fetched ->
+            fetchingKeys -= photo.key
+            if (isDestroyed) return@fetch
+            showDownloads()
+            if (fetched != null) {
+                refresh()
+                then?.invoke(fetched)
+            } else {
+                snack(getString(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)).show()
+            }
+        }
+    }
+
+    private fun showDownloads() {
+        binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.showFullDownload() }
+        updateViewerBar()
+    }
+
+    // endregion
 
     // region Trash
 
@@ -501,7 +761,7 @@ class PhotoViewerActivity : ScreenActivity() {
         val reload = refreshWaiting
         show(listed)
         if (reload) refresh()
-        undo = Snackbar.make(binding.root, R.string.photos_trashed, Snackbar.LENGTH_LONG)
+        undo = snack(getString(R.string.photos_trashed))
             .setAction(R.string.photos_undo) {
                 pendingTrash = null
                 show((listed.filter { it.key != photo.key } + photo).sortedByDescending { it.taken })
@@ -532,6 +792,7 @@ class PhotoViewerActivity : ScreenActivity() {
         if (dragWay == 0) {
             dragWay = if (dy < 0) UP else DOWN
             if (dragWay == UP) prepareInfo(image, photo)
+            updateChrome()
         }
         if (dragWay == UP) {
             setInfoProgress(image, (-dy / infoDistance()).coerceIn(0f, 1f))
@@ -543,8 +804,10 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun releasePicture(image: ZoomImageView, dy: Float, velocity: Float, cancelled: Boolean) {
         val way = dragWay
         dragWay = 0
-        val toTrash = trashArmed.takeUnless { cancelled }
+        // A picture only on a protected card is not thrown away: it goes back, and the reason is told.
+        val toTrash = trashArmed.takeUnless { cancelled }?.takeIf(::canThrowAway)
         setTrashArmed(null)
+        if (way != UP) updateChrome()
         if (way == UP) {
             animateInfo(image, if (infoProgress > INFO_OPEN_AT || velocity < -INFO_FLING) 1f else 0f)
         } else if (way == DOWN && toTrash != null) {
@@ -600,8 +863,8 @@ class PhotoViewerActivity : ScreenActivity() {
         droppingImage = image
         val target = binding.trashTarget
         target.backgroundTintList = android.content.res.ColorStateList.valueOf(TRASH_RED)
-        val targetX = target.left + target.width / 2f - image.width / 2f
-        val targetY = target.top + target.height / 2f - image.height / 2f
+        val targetX = target.x + target.width / 2f - image.width / 2f
+        val targetY = target.y + target.height / 2f - image.height / 2f
         image.animate()
             .translationX(targetX).translationY(targetY)
             .scaleX(TRASH_GONE).scaleY(TRASH_GONE).alpha(0.4f)
@@ -745,7 +1008,6 @@ class PhotoViewerActivity : ScreenActivity() {
         image.translationY = y - height - (bounds.centerY() - height) * scale
         val panel = binding.infoPanel
         panel.translationY = (1f - progress) * (panel.height.takeIf { it > 0 } ?: binding.root.height)
-        listOf(binding.caption, binding.cameraLinkBox).forEach { it.alpha = 1f - progress }
     }
 
     private fun animateInfo(image: ZoomImageView, to: Float) {
@@ -760,6 +1022,7 @@ class PhotoViewerActivity : ScreenActivity() {
                         binding.infoLayer.visibility = View.GONE
                         resetPicture(image)
                         infoImage = null
+                        updateChrome()
                         if (refreshWaiting) refresh()
                     }
                     leaveInfo.isEnabled = to == 1f
@@ -770,7 +1033,10 @@ class PhotoViewerActivity : ScreenActivity() {
     }
 
     private fun closeInfo() {
-        infoImage?.let { animateInfo(it, 0f) } ?: run { binding.infoLayer.visibility = View.GONE }
+        infoImage?.let { animateInfo(it, 0f) } ?: run {
+            binding.infoLayer.visibility = View.GONE
+            updateChrome()
+        }
     }
 
     /** The place on the phone's map app, or on the web map without one. */
@@ -846,7 +1112,7 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun updateSelectionBar() {
         binding.selectionBar.visibility = if (selecting) View.VISIBLE else View.GONE
         // The last tiles can still be scrolled out from under the bar.
-        binding.selectionBar.post { binding.grid.updatePadding(bottom = if (selecting) binding.selectionBar.height else 0) }
+        binding.selectionBar.post { layoutBottomRoom() }
         val busy = downloadingSelection
         val importing = CameraPhotos.importing
         val moving = CameraPhotos.progress
@@ -933,17 +1199,36 @@ class PhotoViewerActivity : ScreenActivity() {
         startActivity(android.content.Intent.createChooser(intent, null))
     }
 
-    /** Asked first: off the camera's card there is no undo. */
+    /**
+     * Asked first: off the camera's card there is no undo. With the card
+     * protected only the phone's copies go, and the dialog says so; pictures
+     * only on the camera are left out.
+     */
     private fun confirmDeleteSelection() {
         val chosen = selectedPhotos()
         if (chosen.isEmpty()) return
+        val protectedCard = !Prefs(this).cameraDeleteAllowed
+        val deletable = if (protectedCard) chosen.filter { it.uri != null } else chosen
+        if (deletable.isEmpty()) {
+            snack(getString(R.string.photos_card_protected)).show()
+            return
+        }
+        val kept = chosen.size - deletable.size
+        val message = if (protectedCard) {
+            listOfNotNull(
+                getString(R.string.photos_delete_message_protected),
+                kept.takeIf { it > 0 }?.let { getString(R.string.photos_delete_kept_on_camera, it) },
+            ).joinToString("\n\n")
+        } else {
+            getString(R.string.photos_delete_message)
+        }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.photos_delete_title, chosen.size))
-            .setMessage(R.string.photos_delete_message)
+            .setTitle(getString(R.string.photos_delete_title, deletable.size))
+            .setMessage(message)
             .setNegativeButton(R.string.photos_cancel, null)
             .setPositiveButton(R.string.photos_delete) { _, _ ->
                 endSelection()
-                chosen.forEach { CameraPhotos.trash(this, it) }
+                deletable.forEach { CameraPhotos.trash(this, it) }
             }
             .show()
     }
@@ -976,6 +1261,7 @@ class PhotoViewerActivity : ScreenActivity() {
             .withEndAction { binding.pager.visibility = View.INVISIBLE }.start()
         showFilters()
         updateCaption()
+        layoutBottomRoom()
         binding.grid.post { updateToNewest() }
     }
 
@@ -995,20 +1281,20 @@ class PhotoViewerActivity : ScreenActivity() {
             visibility = View.VISIBLE
             animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ANIMATION_MS).start()
         }
-        binding.filterBar.visibility = View.GONE
+        // The bars come back with a picture chosen, whatever a tap left them as.
+        chromeShown = true
         binding.grid.animate().alpha(0f).scaleX(1.3f).scaleY(1.3f).setDuration(ANIMATION_MS)
             .withEndAction {
                 binding.grid.visibility = View.GONE
                 updateToNewest()
+                updateChrome()
             }.start()
         binding.pager.post { updateCaption() }
     }
 
     /**
-     * The filter pills over the tiles, for [offered] kinds; none while
-     * selecting, which a filter would empty, nor over a single picture. The
-     * room above the first tiles stays while there are pills to show, so the
-     * tiles do not jump between the picture and the grid.
+     * The filter pills in the header over the tiles, for [offered] kinds; none
+     * while selecting, which a filter would empty.
      */
     private fun showFilters(offered: List<PhotoFilter> = offeredFilters) {
         val bar = binding.filterBar
@@ -1020,11 +1306,13 @@ class PhotoViewerActivity : ScreenActivity() {
                     tag = kind
                     text = getString(kind.label)
                     contentDescription = getString(R.string.photos_filter_shown, text)
-                    textSize = 12f
-                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                    textSize = 13f
+                    gravity = android.view.Gravity.CENTER
+                    minHeight = dp(36)
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
                     setBackgroundResource(R.drawable.bg_pill)
                     setOnClickListener { chooseFilter(kind) }
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
             }
         }
         bar.children.forEach { pill ->
@@ -1033,11 +1321,15 @@ class PhotoViewerActivity : ScreenActivity() {
             pill.backgroundTintList = android.content.res.ColorStateList.valueOf(if (on) PILL_ON else PILL_OFF)
             (pill as TextView).setTextColor(if (on) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
         }
-        val room = if (offered.isEmpty()) 0 else dp(FILTER_ROOM_DP)
-        if (binding.grid.paddingTop != room) binding.grid.updatePadding(top = room)
-        binding.toNewest.translationY = room.toFloat()
-        val shown = offered.isNotEmpty() && binding.grid.visibility == View.VISIBLE && !selecting
-        bar.visibility = if (shown) View.VISIBLE else View.GONE
+        // Kept in its room while selecting, so the tiles do not jump; the shutter and settings likewise.
+        binding.filterScroll.visibility = when {
+            offered.isEmpty() -> View.GONE
+            selecting -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
+        val nav = if (selecting) View.INVISIBLE else View.VISIBLE
+        binding.navShutter.visibility = nav
+        binding.navSettings.visibility = nav
     }
 
     private fun chooseFilter(kind: PhotoFilter) {
@@ -1066,21 +1358,21 @@ class PhotoViewerActivity : ScreenActivity() {
     }
 
     private inner class Page(view: View) : RecyclerView.ViewHolder(view) {
-        private val image: ZoomImageView = view.findViewById(R.id.image)
+        val image: ZoomImageView = view.findViewById(R.id.image)
         private val progress: ProgressBar = view.findViewById(R.id.progress)
         private val note: TextView = view.findViewById(R.id.note)
         private val onCamera: View = view.findViewById(R.id.onCamera)
         private val play: View = view.findViewById(R.id.play)
-        private val rawDownload: com.google.android.material.button.MaterialButton = view.findViewById(R.id.rawDownload)
+        private val fullDownload: com.google.android.material.button.MaterialButton = view.findViewById(R.id.fullDownload)
         private var key: String? = null
         private var full = false
-        /** The full picture was asked for; a refresh need not ask again. */
+        /** The preview was asked for; a refresh need not ask again. */
         private var requested = false
-        /** The full picture could not be had; shown so until asked again. */
-        private var failed = false
+
+        val boundKey: String? get() = key
 
         init {
-            image.onTap = { toggleCaption() }
+            image.onTap = { toggleViewerChrome() }
             image.onPinchOut = { showGrid() }
             // Held, a picture on the phone opens in the editor; a film does not, nor a raw, which it cannot save.
             image.onLongPress = {
@@ -1093,23 +1385,33 @@ class PhotoViewerActivity : ScreenActivity() {
             image.onVerticalRelease = { dy, velocity, cancelled -> releasePicture(image, dy, velocity, cancelled) }
         }
 
+        /** The badge and the download button kept above the action bar, or the navigation bar without it. */
+        fun liftAbove(room: Float) {
+            if (fullDownload.translationY != -room) fullDownload.animate().translationY(-room).setDuration(ANIMATION_MS).start()
+            if (onCamera.translationY != -room) onCamera.animate().translationY(-room).setDuration(ANIMATION_MS).start()
+        }
+
         fun bind(photo: CameraPhotos.Photo) {
             if (photo.key == stale) {
                 stale = null
                 key = null
             }
-            if (key == photo.key && (full || (requested || failed) && photo.uri == null)) return
+            if (key == photo.key && (full || requested && photo.uri == null)) {
+                showFullDownload()
+                return
+            }
             if (key != photo.key) image.setImageDrawable(null)
             key = photo.key
             full = false
             requested = false
-            failed = false
             if (infoImage !== image && droppingImage !== image) resetPicture(image)
+            fullDownload.translationY = -bottomRoom().toFloat()
+            onCamera.translationY = fullDownload.translationY
             note.visibility = View.GONE
             progress.visibility = View.VISIBLE
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
             play.visibility = View.GONE
-            rawDownload.visibility = View.GONE
+            fullDownload.visibility = View.GONE
             if (photo.isVideo) {
                 bindVideo(photo)
                 return
@@ -1119,110 +1421,65 @@ class PhotoViewerActivity : ScreenActivity() {
                 show(photo.key, uri)
                 return
             }
-            if (photo.isRaw) {
-                bindRaw(photo)
-                return
-            }
-            CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, urgent = true) { bytes ->
-                if (key == photo.key && image.drawable == null && bytes != null) {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(image::setImageBitmap)
-                }
-            }
-            // Behind the grid the page is laid out too; it is fetched once shown, see showPage.
-            if (binding.pager.visibility != View.VISIBLE) return
-            if (!CameraPhotos.reachable) {
-                progress.visibility = View.GONE
-                note.visibility = View.VISIBLE
-                note.setText(R.string.photos_switch_camera_on)
-                return
-            }
-            requested = true
-            CameraPhotos.fetch(this@PhotoViewerActivity, photo) { fetched ->
-                if (key != photo.key) return@fetch
-                requested = false
-                if (fetched != null) {
-                    show(photo.key, fetched)
-                } else {
-                    failed = true
-                    progress.visibility = View.GONE
-                    note.visibility = View.VISIBLE
-                    note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
-                }
-            }
+            bindRemote(photo)
         }
 
         /**
-         * A raw on the camera shows its tile's preview at once, then the JPEG
-         * inside it, sharp enough to judge focus; the raw itself, a hundred
-         * megabytes, comes down only with its button.
+         * A photo on the camera shows its tile's preview at once, then the
+         * camera's own preview, a raw's the JPEG inside it, sharp enough to judge
+         * focus. The original, tens of megabytes or a hundred and more for a raw,
+         * comes down only with its button: never on a swipe. Decoded off the main
+         * thread, so a swipe does not stutter.
          */
-        private fun bindRaw(photo: CameraPhotos.Photo) {
+        private fun bindRemote(photo: CameraPhotos.Photo) {
             if (image.drawable == null) thumbs.get(photo.key)?.let(image::setImageBitmap)
-            showRawDownload()
-            val shown = { bytes: ByteArray? ->
-                if (key == photo.key) {
+            showFullDownload()
+            val shown = { bytes: ByteArray?, sharper: Boolean ->
+                if (key == photo.key) decodeOff(bytes) { bitmap ->
+                    if (key != photo.key) return@decodeOff
                     progress.visibility = View.GONE
-                    val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                    if (bitmap != null) {
+                    // An earlier, smaller preview never covers a sharper one already shown.
+                    if (bitmap != null && (sharper || image.drawable == null)) {
                         image.setImageBitmap(bitmap)
-                    } else if (image.drawable == null) {
+                    } else if (bitmap == null && image.drawable == null) {
                         note.visibility = View.VISIBLE
                         note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
                     }
                 }
             }
-            // Behind the grid only the tile's light preview: the raw's own is read once the page is shown, see showPage.
+            // Behind the grid only the tile's light preview: the picture's own is read once the page is shown, see showPage.
             if (binding.pager.visibility != View.VISIBLE) {
-                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes ->
-                    if (key == photo.key && image.drawable == null) shown(bytes)
-                }
+                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes -> shown(bytes, false) }
                 return
             }
             requested = true
-            CameraPhotos.preview(this@PhotoViewerActivity, photo, shown)
+            CameraPhotos.preview(this@PhotoViewerActivity, photo) { bytes -> shown(bytes, true) }
         }
 
-        /** The raw's button: its size, how far it has come down, or gone once it is on the phone. */
-        fun showRawDownload() {
-            val photo = photos.firstOrNull { it.key == key }?.takeIf { it.isRaw && it.uri == null }
+        /** The original's button: its size, how far it has come down, or gone once it is on the phone. */
+        fun showFullDownload() {
+            val photo = photos.firstOrNull { it.key == key }?.takeIf { it.uri == null && !it.isVideo }
             if (photo == null || full) {
-                rawDownload.visibility = View.GONE
+                fullDownload.visibility = View.GONE
                 return
             }
             // Coming down on its own, or as part of an import.
             val moving = CameraPhotos.progress?.takeIf { it.filename == photo.filename }
-            rawDownload.visibility = View.VISIBLE
-            rawDownload.text = when {
-                moving != null -> getString(R.string.photos_raw_downloading, CameraTransfer.describe(moving))
-                fetchingRaw == photo.key -> getString(R.string.photos_raw_waiting)
-                photo.size > 0 -> getString(R.string.photos_raw_download_size, CameraTransfer.megabytes(photo.size.toDouble()))
-                else -> getString(R.string.photos_raw_download)
+            val raw = photo.isRaw
+            fullDownload.visibility = View.VISIBLE
+            fullDownload.text = when {
+                moving != null -> getString(
+                    if (raw) R.string.photos_raw_downloading else R.string.photos_full_downloading,
+                    CameraTransfer.describeWithEta(moving),
+                )
+                photo.key in fetchingKeys -> getString(if (raw) R.string.photos_raw_waiting else R.string.photos_full_waiting)
+                photo.size > 0 -> getString(
+                    if (raw) R.string.photos_raw_download_size else R.string.photos_full_download_size,
+                    CameraTransfer.megabytes(photo.size.toDouble()),
+                )
+                else -> getString(if (raw) R.string.photos_raw_download else R.string.photos_full_download)
             }
-            rawDownload.setOnClickListener { downloadRaw(photo) }
-        }
-
-        private fun downloadRaw(photo: CameraPhotos.Photo) {
-            if (fetchingRaw == photo.key) return
-            if (!CameraPhotos.reachable) {
-                note.visibility = View.VISIBLE
-                note.setText(R.string.photos_switch_camera_on)
-                return
-            }
-            note.visibility = View.GONE
-            fetchingRaw = photo.key
-            showRawDownload()
-            CameraPhotos.fetch(this@PhotoViewerActivity, photo) { fetched ->
-                if (fetchingRaw == photo.key) fetchingRaw = null
-                if (key != photo.key) return@fetch
-                if (fetched != null) {
-                    progress.visibility = View.VISIBLE
-                    show(photo.key, fetched)
-                } else {
-                    note.visibility = View.VISIBLE
-                    note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
-                    showRawDownload()
-                }
-            }
+            fullDownload.setOnClickListener { downloadOne(photo) }
         }
 
         /** A film shows its preview under a play button, and is brought down only when asked to play, here in the app. */
@@ -1242,8 +1499,8 @@ class PhotoViewerActivity : ScreenActivity() {
                 }
             } else {
                 CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, urgent = true) { bytes ->
-                    if (key == photo.key && image.drawable == null && bytes != null) {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(image::setImageBitmap)
+                    if (key == photo.key && image.drawable == null) decodeOff(bytes) { bitmap ->
+                        if (key == photo.key && image.drawable == null && bitmap != null) image.setImageBitmap(bitmap)
                     }
                 }
             }
@@ -1288,7 +1545,7 @@ class PhotoViewerActivity : ScreenActivity() {
                         if (bitmap != null) {
                             full = true
                             onCamera.visibility = View.GONE
-                            rawDownload.visibility = View.GONE
+                            fullDownload.visibility = View.GONE
                             image.setImageBitmap(lifted(bitmap))
                         } else {
                             note.visibility = View.VISIBLE
@@ -1296,6 +1553,20 @@ class PhotoViewerActivity : ScreenActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** A preview's bytes decoded on the [decoder], [then] on the main thread; null bytes give null. */
+    private fun decodeOff(bytes: ByteArray?, then: (Bitmap?) -> Unit) {
+        if (bytes == null) {
+            then(null)
+            return
+        }
+        runCatching {
+            decoder.execute {
+                val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                main.post { if (!isDestroyed) then(bitmap) }
             }
         }
     }
@@ -1429,7 +1700,7 @@ class PhotoViewerActivity : ScreenActivity() {
             } else {
                 // A raw's tile from the JPEG of the same shot where there is one: a small read, not megabytes.
                 CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes ->
-                    bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.let { deliver(photo.key, it) }
+                    decodeOff(bytes) { bitmap -> bitmap?.let { deliver(photo.key, it) } }
                 }
             }
         }
@@ -1539,6 +1810,8 @@ class PhotoViewerActivity : ScreenActivity() {
     companion object {
         /** Opened onto the tiles rather than the newest picture. */
         const val EXTRA_GRID = "grid"
+        /** Opened as the app's first screen, see [Prefs.openGalleryFirst]: Back from the tiles leaves the app. */
+        const val EXTRA_HOME = "home"
         private const val HIDING = "hiding"
         private const val NEWEST_GLIDE_ROWS = 30
         const val EXTRA_SYNC = "sync"
@@ -1570,8 +1843,9 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val PINCH_SMALLER = 0.65f
         private const val PINCH_LARGER = 1.55f
         private const val ANIMATION_MS = 220L
-        /** Room above the first tiles for the filter pills. */
-        private const val FILTER_ROOM_DP = 48
+        /** The header over the tiles before it is laid out: its row of buttons. */
+        private const val HEADER_DP = 56
+        private const val DISABLED_ALPHA = 0.38f
         private val PILL_ON = android.graphics.Color.argb(0xF2, 0xFF, 0xFF, 0xFF)
         private val PILL_OFF = android.graphics.Color.argb(0x99, 0x00, 0x00, 0x00)
         private const val SELECTION = "selection"

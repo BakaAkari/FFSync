@@ -125,7 +125,34 @@ object CameraPhotos {
     private var recovering = false
     /** Main thread: joins again since the last picture that came down whole. */
     private var reconnects = 0
-    private val rejoin = Runnable { appContext?.let(::start) }
+    /** Main thread: until when a rejoin waits for Bluetooth to come back, 0 when not waiting. */
+    private var wakeDeadline = 0L
+
+    /**
+     * Joining again after a drop: Bluetooth woken first, as only it starts the
+     * camera's access point; without it the camera answers 0x2009. Waits for it
+     * a few seconds, polling on the main thread, before the saved Wi-Fi is tried.
+     */
+    private val rejoin = object : Runnable {
+        override fun run() {
+            val app = appContext ?: return
+            val link = CameraLinkService.instance
+            if (link != null && !link.ready && !stopping) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (wakeDeadline == 0L) {
+                    wakeDeadline = now + BLE_WAKE_WAIT_MS
+                    Diagnostics.note("Waking the camera over Bluetooth before joining again")
+                    link.wakeNow()
+                }
+                if (now < wakeDeadline) {
+                    main.postDelayed(this, BLE_WAKE_POLL_MS)
+                    return
+                }
+            }
+            wakeDeadline = 0L
+            start(app)
+        }
+    }
 
     // region Session
 
@@ -475,8 +502,10 @@ object CameraPhotos {
 
     /** What was thrown away while the camera was off goes off its card now. */
     private fun deleteTrashed(context: Context, session: FujiPtp) {
+        // The card is protected unless deleting from it was allowed in the settings.
+        if (!Prefs(context).cameraDeleteAllowed) return
         val history = History(context)
-        val trashed = history.trashed()
+        val trashed = history.toDelete()
         if (trashed.isEmpty()) return
         val address = Prefs(context).cameraAddress
         val gone = cameraPhotos.filter { key(address, it) in trashed }
@@ -582,6 +611,7 @@ object CameraPhotos {
 
     private fun endRecovery() {
         main.removeCallbacks(rejoin)
+        wakeDeadline = 0L
         recovering = false
         reconnects = 0
     }
@@ -939,9 +969,14 @@ object CameraPhotos {
      * Into the phone's trash, from which the gallery can still bring it back,
      * and off the camera's card for good. The camera's copy goes only while the
      * session is open; with the camera off just the phone's is thrown away.
+     * With the card protected, see [Prefs.cameraDeleteAllowed], only the phone's
+     * copy goes, and the original is never deleted later either; a picture only
+     * on the camera is then left alone. False when nothing was thrown away.
      */
-    fun trash(context: Context, photo: Photo) {
+    fun trash(context: Context, photo: Photo): Boolean {
         val app = context.applicationContext
+        val cardAllowed = Prefs(app).cameraDeleteAllowed
+        if (!cardAllowed && photo.uri == null) return false
         // Below Android 11 there is no trash: the copy is deleted and cannot come back.
         val kept = photo.uri?.takeIf { uri ->
             runCatching {
@@ -956,9 +991,9 @@ object CameraPhotos {
             }.onFailure { Log.w(Prefs.TAG, "Could not trash ${photo.filename}", it) }.getOrDefault(false)
         }
         val handle = photo.handle
-        // Remembered either way: not imported again, and off the card at the next session.
-        History(app).trash(photo.key, photo.filename, photo.taken, kept)
-        if (handle != null && state is State.Ready) {
+        // Remembered either way: not imported again, and off the card at the next session unless protected.
+        History(app).trash(photo.key, photo.filename, photo.taken, kept, keepOnCard = !cardAllowed)
+        if (cardAllowed && handle != null && state is State.Ready) {
             cameraPhotos = cameraPhotos.filter { it.handle != handle }
             val issued = generation
             // Never in a later session: the same handle may name another picture there.
@@ -972,6 +1007,7 @@ object CameraPhotos {
             scheduleRest()
         }
         update(state)
+        return true
     }
 
     /** The pictures in the phone's trash that the app put there, newest first; ones the trash has emptied are forgotten. */
@@ -1299,14 +1335,26 @@ object CameraPhotos {
                         when (CameraTransfer.afterChunk(info.isVideo, chunk.size, offset, info.size)) {
                             CameraTransfer.Next.MORE -> continue
                             CameraTransfer.Next.END -> break
+                            // An IOException keeps the partial file and counts as a dropped link: resumed, never saved half.
+                            CameraTransfer.Next.TRUNCATED -> throw java.io.IOException("Truncated transfer at $offset of ${info.size} bytes")
                             CameraTransfer.Next.PROBE -> {
                                 // A short chunk is the end only if nothing comes after it; a camera that will not read past the end says so as an error.
                                 val more = try {
                                     session.partial(handle, offset, FujiPtp.CHUNK)
                                 } catch (error: FujiPtp.PtpException) {
-                                    ByteArray(0)
+                                    if (info.size > 0 && offset < info.size) {
+                                        Log.w(Prefs.TAG, "${info.filename} refused past $offset of ${info.size} bytes, taken as its end", error)
+                                    }
+                                    null
                                 }
-                                if (more.isEmpty()) break
+                                // Refused by the camera: its end. Empty yet answered, short of the size: cut short.
+                                if (more == null) break
+                                if (more.isEmpty()) {
+                                    if (info.size > 0 && offset < info.size) {
+                                        throw java.io.IOException("Truncated transfer at $offset of ${info.size} bytes")
+                                    }
+                                    break
+                                }
                                 Log.i(Prefs.TAG, "${info.filename} went on past a short chunk at $offset bytes")
                                 file.write(more)
                                 offset += more.size
@@ -1357,7 +1405,7 @@ object CameraPhotos {
                         false
                     }
                 }.getOrDefault(false)
-                history.trash(key, info.filename, taken, uri.takeIf { kept })
+                history.trash(key, info.filename, taken, uri.takeIf { kept }, keepOnCard = history.keepsOnCard(key))
             } else {
                 history.add(key, uri, info.filename, taken)
             }
@@ -1448,10 +1496,16 @@ object CameraPhotos {
 
         fun trashed(): Set<String> = json.keys().asSequence().filter { json.getJSONObject(it).optBoolean("trashed") }.toSet()
 
-        /** [uri] is the copy in the phone's trash, kept so it can be restored. */
-        fun trash(key: String, name: String, taken: Long, uri: Uri?) {
+        /** Thrown away and to be deleted from the camera's card: not those thrown away while it was protected. */
+        fun toDelete(): Set<String> = trashed().filterTo(HashSet()) { !keepsOnCard(it) }
+
+        fun keepsOnCard(key: String): Boolean = json.optJSONObject(key)?.optBoolean("keepOnCard") == true
+
+        /** [uri] is the copy in the phone's trash, kept so it can be restored; [keepOnCard] leaves the camera's original alone. */
+        fun trash(key: String, name: String, taken: Long, uri: Uri?, keepOnCard: Boolean = false) {
             val entry = JSONObject().put("trashed", true).put("name", name).put("taken", taken)
             uri?.let { entry.put("uri", it.toString()) }
+            if (keepOnCard) entry.put("keepOnCard", true)
             json.put(key, entry)
             synchronized(CameraPhotos) { file.writeText(json.toString()) }
         }
@@ -1519,6 +1573,9 @@ object CameraPhotos {
     private const val ACCEPT_TIMEOUT_MS = 60_000
     private const val REPLY_TIMEOUT_MS = 15_000
     private const val LIST_PROGRESS_EVERY = 25
+    /** How long a rejoin waits for Bluetooth to wake the camera's Wi-Fi, and how often it looks. */
+    private const val BLE_WAKE_WAIT_MS = 6_000L
+    private const val BLE_WAKE_POLL_MS = 250L
     private const val PROGRESS_EVERY_MS = 300L
     /**
      * A copy on the phone with the camera's file name taken this close to the

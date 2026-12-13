@@ -68,6 +68,12 @@ class PhotoEditorActivity : ScreenActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         source = intent.data ?: return finish()
+        // The bars kept clear of the punch hole and a three-button navigation bar; the picture and its frame inside them.
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         // Upright, the bars have room of their own; on its side the picture takes
         // the screen and the controls float over it.

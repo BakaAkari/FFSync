@@ -223,4 +223,27 @@
     <string name="photos_raw_waiting">RAW · 等待中…</string>
     <string name="photos_selection_downloading_detail">正在下载第 %1$d 张，共 %2$d 张 · %3$s</string>
     <string name="photos_selection_stop">停止下载所选照片</string>
+    <string name="camera_gallery_first_switch">启动时直接进入相册</string>
+    <string name="camera_gallery_first_explanation">打开应用直接显示照片网格；可在相册顶栏随时切换至遥控快门或相机设置。</string>
+    <string name="camera_delete_switch">允许同步删除相机存储卡照片</string>
+    <string name="camera_delete_explanation">默认关闭以保护相机存储卡原片：在相册删除照片时仅移入手机回收站。开启后才会同时从相机存储卡永久删除。</string>
+    <string name="photos_nav_shutter">遥控快门</string>
+    <string name="photos_nav_settings">相机设置</string>
+    <string name="photos_back_to_grid">返回相册</string>
+    <string name="photos_action_download">下载</string>
+    <string name="photos_action_share">分享</string>
+    <string name="photos_action_edit">编辑</string>
+    <string name="photos_action_info">详情</string>
+    <string name="photos_action_delete">删除</string>
+    <string name="photos_link_connect">连接相机</string>
+    <string name="photos_link_connecting">连接中…</string>
+    <string name="photos_link_connected">已连接</string>
+    <string name="photos_link_reconnecting">重连中…</string>
+    <string name="photos_full_download">下载原图</string>
+    <string name="photos_full_download_size">下载原图 · %1$s</string>
+    <string name="photos_full_downloading">原图 · %1$s</string>
+    <string name="photos_full_waiting">原图 · 等待中…</string>
+    <string name="photos_card_protected">已开启存储卡保护：无法删除仅在相机中的原片，可在相机设置中更改</string>
+    <string name="photos_delete_message_protected">仅移入手机回收站，不会删除相机存储卡原片。</string>
+    <string name="photos_delete_kept_on_camera">%1$d 张仅在相机中的照片将保留。</string>
 </resources>
