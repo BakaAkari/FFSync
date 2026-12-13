@@ -108,6 +108,7 @@ class CameraActivity : ScreenActivity() {
         binding.cameraDeleteSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraDeleteAllowed = checked }
         binding.diagnosticsHeader.setOnClickListener { openDiagnostics(!diagnosticsOpen) }
         binding.diagnosticsCopy.setOnClickListener { copyDiagnostics() }
+        binding.versionText.text = getString(R.string.app_version, BuildConfig.VERSION_NAME)
         openDiagnostics(savedInstanceState?.getBoolean(STATE_DIAGNOSTICS) == true)
     }
 

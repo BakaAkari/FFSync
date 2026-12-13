@@ -13,4 +13,11 @@
     <color name="camera_shutter">#E8EAED</color>
     <color name="camera_on_button">#FF202124</color>
     <color name="camera_off">#5F6368</color>
+    <color name="status_ready">#34D399</color>
+    <color name="status_busy">#FBBF24</color>
+    <color name="status_offline">#64748B</color>
+    <color name="status_error">#F87171</color>
+    <color name="camera_download_container">#163A22</color>
+    <color name="camera_stop_container">#43191A</color>
+    <color name="camera_off_container">#2A2D33</color>
 </resources>

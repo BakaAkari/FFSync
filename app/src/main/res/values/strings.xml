@@ -272,4 +272,52 @@
     <string name="share_mode_frame_detail">White border with camera, lens, settings and film</string>
     <string name="share_preparing">Preparing %1$d photo(s) to share…</string>
     <string name="share_failed">Couldn\'t prepare the photos to share</string>
+
+    <!-- v0.3: the empty gallery dashboard and the shutter control hub. -->
+    <string name="app_version" translatable="false">FFSync %1$s</string>
+    <string name="photos_subtitle_version" translatable="false">%1$s · v%2$s</string>
+    <plurals name="photos_count">
+        <item quantity="one">%d photo</item>
+        <item quantity="other">%d photos</item>
+    </plurals>
+    <string name="status_unchosen">No camera chosen</string>
+    <string name="status_off">Communication off</string>
+    <string name="status_wifi">Wi-Fi connected</string>
+    <string name="status_bluetooth">Bluetooth ready</string>
+    <string name="status_connecting">Connecting</string>
+    <string name="status_failed">Connection failed</string>
+    <string name="status_standby">Standby / out of range</string>
+    <string name="photos_empty_hint">With the camera on, Bluetooth keeps its location in sync. Tap below to join the camera\'s Wi-Fi and bring the photos over.</string>
+    <string name="photos_empty_hint_unchosen">Pair your Fujifilm camera to sync its location and bring its photos over.</string>
+    <string name="chip_raw_jpg">RAW + JPG</string>
+    <string name="chip_jpg_only">JPEG only</string>
+    <string name="chip_card_protected">Card read-only</string>
+    <string name="chip_card_delete">Card deletion allowed</string>
+    <string name="chip_fast_list">Fast listing</string>
+    <string name="chip_geo_on">Location sync on</string>
+    <string name="chip_geo_off">Location sync off</string>
+    <string name="empty_action_pair">Pair and choose a camera</string>
+    <string name="empty_action_enable">Turn on camera communication</string>
+    <string name="empty_action_stop">Stop the transfer</string>
+    <string name="empty_action_import">Connect and import new photos</string>
+    <string name="empty_action_wifi">Join the camera\'s Wi-Fi</string>
+    <string name="empty_action_check">Check the camera and settings</string>
+    <string name="card_shutter_sub">Shoot remotely, film tips</string>
+    <string name="card_settings_sub">Pairing, location, RAF, diagnostics</string>
+    <string name="empty_footer">FFSync %1$s · 102MP 1:1 focus check · Film simulations · EXIF frame sharing</string>
+    <string name="shutter_bt_ready">Bluetooth connected</string>
+    <string name="shutter_bt_connecting">Bluetooth connecting</string>
+    <string name="shutter_bt_off">Bluetooth idle</string>
+    <string name="shutter_wifi_joined">Camera Wi-Fi joined</string>
+    <string name="shutter_wifi_idle">Wi-Fi idle</string>
+    <string name="shutter_download_title">Import new</string>
+    <string name="shutter_download_sub_ready">Over the camera\'s Wi-Fi</string>
+    <string name="shutter_download_sub_offline">Needs Bluetooth first</string>
+    <string name="shutter_download_sub_joined">Tap to leave the camera\'s Wi-Fi</string>
+    <string name="shutter_browse_title">Photo gallery</string>
+    <string name="shutter_browse_sub">Hold to sync new photos</string>
+    <string name="shutter_avail_bluetooth">Needs Bluetooth</string>
+    <string name="shutter_avail_wifi">Unavailable during Wi-Fi transfer</string>
+    <string name="film_card_title">Film simulation tips</string>
+    <string name="film_card_sub">Picked for the light and setting right now</string>
 </resources>

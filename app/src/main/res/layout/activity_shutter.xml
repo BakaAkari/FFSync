@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    The camera's control hub, as cards: its link, download and browse, the
+    shutter, and the film suggestions.
+    The cards are shared with the landscape layout.
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -10,247 +15,77 @@
     <com.google.android.material.appbar.AppBarLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:fitsSystemWindows="true">
+        android:fitsSystemWindows="true"
+        app:liftOnScroll="true"
+        app:liftOnScrollTargetViewId="@id/scroll">
 
         <com.google.android.material.appbar.MaterialToolbar
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="?attr/actionBarSize"
             app:titleTextAppearance="?attr/textAppearanceTitleLarge"
-            tools:title="X-E5" />
+            tools:title="GFX100S II" />
     </com.google.android.material.appbar.AppBarLayout>
 
-    <com.google.android.material.checkbox.MaterialCheckBox
-        android:id="@+id/linkCheck"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginTop="8dp"
-        android:minHeight="48dp"
-        android:text="@string/shutter_link"
-        android:textAppearance="?attr/textAppearanceBodyLarge" />
-
-    <TextView
-        android:id="@+id/stateText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="24dp"
-        android:layout_marginTop="8dp"
-        android:gravity="center"
-        android:textAppearance="?attr/textAppearanceBodyLarge"
-        android:textColor="?android:attr/textColorSecondary"
-        tools:text="@string/shutter_ready" />
-
-    <!-- What is photographed: a tap suggests a film for it here and now, see FilmHint. -->
-    <LinearLayout
-        android:id="@+id/subjectRow"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/subjectLandscape"
-            style="@style/Widget.Material3.Button.IconButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="6dp"
-            android:contentDescription="@string/subject_landscape"
-            app:icon="@drawable/ic_subject_landscape" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/subjectPortrait"
-            style="@style/Widget.Material3.Button.IconButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="6dp"
-            android:contentDescription="@string/subject_portrait"
-            app:icon="@drawable/ic_subject_portrait" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/subjectStreet"
-            style="@style/Widget.Material3.Button.IconButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="6dp"
-            android:contentDescription="@string/subject_street"
-            app:icon="@drawable/ic_subject_street" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/subjectDetail"
-            style="@style/Widget.Material3.Button.IconButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="6dp"
-            android:contentDescription="@string/subject_detail"
-            app:icon="@drawable/ic_subject_detail" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/subjectIndoor"
-            style="@style/Widget.Material3.Button.IconButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="6dp"
-            android:contentDescription="@string/subject_indoor"
-            app:icon="@drawable/ic_subject_indoor" />
-    </LinearLayout>
-
-    <!-- As sketched: download and browse side by side, the shutter large below. -->
-    <LinearLayout
-        android:id="@+id/content"
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/scroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="24dp">
+        android:clipToPadding="false">
 
         <LinearLayout
+            android:id="@+id/content"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:baselineAligned="false"
-            android:orientation="horizontal">
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="16dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="16dp">
 
-            <LinearLayout
-                android:layout_width="0dp"
+            <include
+                android:id="@+id/status"
+                layout="@layout/shutter_card_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <include
+                android:id="@+id/actions"
+                layout="@layout/shutter_card_actions"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center_horizontal"
-                android:orientation="vertical">
+                android:layout_marginTop="12dp" />
 
-                <FrameLayout
-                    android:layout_width="88dp"
-                    android:layout_height="88dp">
-
-                    <com.google.android.material.progressindicator.CircularProgressIndicator
-                        android:id="@+id/downloadProgress"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="center"
-                        android:visibility="invisible"
-                        app:indicatorColor="@color/camera_stop"
-                        app:indicatorInset="0dp"
-                        app:indicatorSize="86dp"
-                        app:trackThickness="4dp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/downloadButton"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:layout_gravity="center"
-                        android:backgroundTint="@color/camera_download"
-                        android:contentDescription="@string/photos_download_new"
-                        android:insetLeft="0dp"
-                        android:insetTop="0dp"
-                        android:insetRight="0dp"
-                        android:insetBottom="0dp"
-                        android:padding="0dp"
-                        app:cornerRadius="36dp"
-                        app:icon="@drawable/ic_download"
-                        app:iconGravity="textStart"
-                        app:iconPadding="0dp"
-                        app:iconSize="32dp"
-                        app:iconTint="@color/camera_on_button" />
-                </FrameLayout>
-
-                <TextView
-                    android:id="@+id/downloadText"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:gravity="center"
-                    android:text="@string/photos_download_short"
-                    android:textAppearance="?attr/textAppearanceLabelLarge" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
+            <include
+                android:id="@+id/deck"
+                layout="@layout/shutter_card_deck"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center_horizontal"
-                android:orientation="vertical">
+                android:layout_marginTop="12dp" />
 
-                <FrameLayout
-                    android:layout_width="88dp"
-                    android:layout_height="88dp">
+            <include
+                android:id="@+id/film"
+                layout="@layout/shutter_card_film"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/browseButton"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:layout_gravity="center"
-                        android:backgroundTint="@color/camera_browse"
-                        android:contentDescription="@string/title_photos"
-                        android:insetLeft="0dp"
-                        android:insetTop="0dp"
-                        android:insetRight="0dp"
-                        android:insetBottom="0dp"
-                        android:padding="0dp"
-                        app:cornerRadius="36dp"
-                        app:icon="@drawable/ic_gallery"
-                        app:iconGravity="textStart"
-                        app:iconPadding="0dp"
-                        app:iconSize="32dp"
-                        app:iconTint="@color/camera_on_button" />
-                </FrameLayout>
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/xappButton"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/shutter_open_xapp" />
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/title_photos"
-                    android:textAppearance="?attr/textAppearanceLabelLarge" />
-            </LinearLayout>
+            <TextView
+                android:id="@+id/shutterVersion"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="?attr/textAppearanceBodySmall"
+                android:textColor="?android:attr/textColorSecondary" />
         </LinearLayout>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/shutterButton"
-            style="@style/Widget.Material3.Button"
-            android:layout_width="180dp"
-            android:layout_height="180dp"
-            android:layout_marginTop="24dp"
-            android:backgroundTint="@color/camera_shutter"
-            android:contentDescription="@string/shutter_button"
-            android:insetLeft="0dp"
-            android:insetTop="0dp"
-            android:insetRight="0dp"
-            android:insetBottom="0dp"
-            android:padding="0dp"
-            app:cornerRadius="90dp"
-            app:icon="@drawable/ic_stat_camera"
-            app:iconGravity="textStart"
-            app:iconPadding="0dp"
-            app:iconSize="72dp"
-            app:iconTint="@color/camera_on_button"
-            app:strokeColor="?attr/colorOutline"
-            app:strokeWidth="4dp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:text="@string/shutter_hint"
-            android:textAppearance="?attr/textAppearanceBodySmall"
-            android:textColor="?android:attr/textColorSecondary" />
-    </LinearLayout>
-
-    <!-- The camera waiting on its Wi-Fi, Bluetooth silent: see FujifilmCamera.wifiVisible. -->
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/cameraWifiButton"
-        style="@style/Widget.Material3.Button.TonalButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:text="@string/camera_wifi_connect"
-        android:visibility="gone"
-        app:icon="@drawable/ic_wifi" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/xappButton"
-        style="@style/Widget.Material3.Button.TextButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="24dp"
-        android:text="@string/shutter_open_xapp" />
+    </androidx.core.widget.NestedScrollView>
 </LinearLayout>

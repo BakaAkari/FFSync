@@ -47,19 +47,14 @@ class ShutterActivity : ScreenActivity() {
         binding = ActivityShutterBinding.inflate(layoutInflater)
         setContentView(binding.root)
         useToolbar(binding.toolbar, showUp = false)
-        // Clear of the navigation bar, which in landscape would cut into the shutter.
-        padFromInsets(binding.root)
+        // Clear of the navigation bar, so the last card scrolls out from under it.
+        padFromInsets(binding.scroll)
         val prefs = Prefs(this)
+        binding.shutterVersion.text = getString(R.string.app_version, BuildConfig.VERSION_NAME)
 
-        // The same switch as on the camera settings screen: off, nothing runs at all.
-        binding.linkCheck.isChecked = prefs.cameraEnabled
-        binding.linkCheck.setOnCheckedChangeListener { _, checked ->
-            prefs.cameraEnabled = checked
-            FujifilmCamera.watch(this)
-            update()
-        }
+        showLinkSwitch(prefs.cameraEnabled)
 
-        binding.shutterButton.setOnTouchListener { view, event ->
+        binding.deck.shutterButton.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> press(view, true)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> press(view, false)
@@ -67,16 +62,16 @@ class ShutterActivity : ScreenActivity() {
             false
         }
         // Talkback and switch access use a click: one photo.
-        binding.shutterButton.setOnClickListener {
+        binding.deck.shutterButton.setOnClickListener {
             if (!pressed && it.isAccessibilityFocused) {
                 CameraLinkService.instance?.run { shutter(true); shutter(false) }
             }
         }
         // While on the camera's Wi-Fi the button leaves it, stopping an import first.
-        binding.downloadButton.setOnClickListener {
+        binding.actions.downloadCard.setOnClickListener {
             if (CameraPhotos.active) disconnect() else withMediaRead { importNew() }
         }
-        binding.browseButton.setOnClickListener {
+        binding.actions.browseCard.setOnClickListener {
             withMediaRead {
                 startActivity(
                     Intent(this, PhotoViewerActivity::class.java).putExtra(PhotoViewerActivity.EXTRA_GRID, true)
@@ -84,7 +79,7 @@ class ShutterActivity : ScreenActivity() {
             }
         }
         // Held, it also brings down at once what is still only on the camera.
-        binding.browseButton.setOnLongClickListener {
+        binding.actions.browseCard.setOnLongClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             withMediaRead {
                 startActivity(
@@ -97,13 +92,13 @@ class ShutterActivity : ScreenActivity() {
         }
         binding.xappButton.setOnClickListener { FujifilmCamera.openXApp(this) }
         listOf(
-            binding.subjectLandscape to FilmHint.Subject.LANDSCAPE,
-            binding.subjectPortrait to FilmHint.Subject.PORTRAIT,
-            binding.subjectStreet to FilmHint.Subject.STREET,
-            binding.subjectDetail to FilmHint.Subject.DETAIL,
-            binding.subjectIndoor to FilmHint.Subject.INDOOR,
+            binding.film.subjectLandscape to FilmHint.Subject.LANDSCAPE,
+            binding.film.subjectPortrait to FilmHint.Subject.PORTRAIT,
+            binding.film.subjectStreet to FilmHint.Subject.STREET,
+            binding.film.subjectDetail to FilmHint.Subject.DETAIL,
+            binding.film.subjectIndoor to FilmHint.Subject.INDOOR,
         ).forEach { (button, subject) -> button.setOnClickListener { openHint(subject) } }
-        binding.cameraWifiButton.setOnClickListener { CameraPhotos.connect(this) { update() } }
+        binding.status.cameraWifiButton.setOnClickListener { CameraPhotos.connect(this) { update() } }
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_CONNECT, false)) {
             CameraPhotos.connect(this) { update() }
         }
@@ -135,7 +130,7 @@ class ShutterActivity : ScreenActivity() {
         CameraPhotos.onProgress = { showTransfer() }
         val prefs = Prefs(this)
         supportActionBar?.title = prefs.cameraName.ifEmpty { getString(R.string.camera_default_name) }
-        binding.linkCheck.isChecked = prefs.cameraEnabled
+        showLinkSwitch(prefs.cameraEnabled)
         if (!CameraLinkService.running) FujifilmCamera.refresh(this)
         ContextCompat.registerReceiver(
             this,
@@ -157,7 +152,7 @@ class ShutterActivity : ScreenActivity() {
         hintLocating = null
         hintSheet?.dismiss()
         runCatching { unregisterReceiver(wifiScanReceiver) }
-        if (pressed) press(binding.shutterButton, false)
+        if (pressed) press(binding.deck.shutterButton, false)
         CameraLinkService.onChange = null
         CameraPhotos.onChange = null
         CameraPhotos.onProgress = null
@@ -181,6 +176,21 @@ class ShutterActivity : ScreenActivity() {
     }
 
     private fun openSettings() = startActivity(Intent(this, CameraActivity::class.java))
+
+    /** The same switch as on the camera settings screen: off, nothing runs at all. */
+    private val linkSwitched = android.widget.CompoundButton.OnCheckedChangeListener { _, checked ->
+        Prefs(this).cameraEnabled = checked
+        FujifilmCamera.watch(this)
+        update()
+    }
+
+    /** Shown as the settings have it, without that counting as the user switching it. */
+    private fun showLinkSwitch(on: Boolean) {
+        val switch = binding.status.linkCheck
+        switch.setOnCheckedChangeListener(null)
+        switch.isChecked = on
+        switch.setOnCheckedChangeListener(linkSwitched)
+    }
 
     private var afterMediaRead: (() -> Unit)? = null
     private val mediaReadRequest =
@@ -363,29 +373,43 @@ class ShutterActivity : ScreenActivity() {
             disconnecting = false
             CameraPhotos.close()
         }
+        val prefs = Prefs(this)
         val ready = CameraLinkService.instance?.ready == true
         // On its Wi-Fi the camera takes no shutter.
         val joined = CameraPhotos.active
-        binding.shutterButton.isEnabled = ready && !joined
+        val shutter = binding.deck.shutterButton
+        shutter.isEnabled = ready && !joined
+        // A tint of its own hides the disabled look, so it is faded here.
+        shutter.alpha = if (shutter.isEnabled) 1f else DISABLED_ALPHA
+        binding.deck.shutterAvailability.setText(
+            when {
+                joined -> R.string.shutter_avail_wifi
+                ready -> R.string.shutter_ready
+                else -> R.string.shutter_avail_bluetooth
+            }
+        )
         val photos = CameraPhotos.state
         val busy = transferBusy()
         val downloading = CameraPhotos.downloading
-        binding.downloadButton.isEnabled = ready || joined
-        // From the tap on, the green button is a red one that leaves the camera's Wi-Fi, inside a ring of progress.
-        val color = when {
-            joined || downloading -> R.color.camera_stop
-            !binding.downloadButton.isEnabled -> R.color.camera_off
-            else -> R.color.camera_download
+        val download = binding.actions
+        download.downloadCard.isEnabled = ready || joined
+        download.downloadCard.alpha = if (download.downloadCard.isEnabled) 1f else DISABLED_ALPHA
+        // From the tap on, the green card is a red one that leaves the camera's Wi-Fi, its icon inside a ring of progress.
+        val (accent, container) = when {
+            joined || downloading -> R.color.camera_stop to R.color.camera_stop_container
+            !download.downloadCard.isEnabled -> R.color.camera_off to R.color.camera_off_container
+            else -> R.color.camera_download to R.color.camera_download_container
         }
-        binding.downloadButton.backgroundTintList = androidx.core.content.ContextCompat.getColorStateList(this, color)
-        binding.downloadButton.setIconResource(
+        download.downloadCard.setCardBackgroundColor(ContextCompat.getColor(this, container))
+        download.downloadIcon.backgroundTintList = ContextCompat.getColorStateList(this, accent)
+        download.downloadIcon.setImageResource(
             when {
                 downloading -> R.drawable.ic_stop
                 joined -> R.drawable.ic_wifi_off
                 else -> R.drawable.ic_download
             }
         )
-        binding.downloadButton.contentDescription = getString(
+        download.downloadCard.contentDescription = getString(
             when {
                 downloading -> R.string.photos_download_stop
                 joined -> R.string.photos_camera_disconnect
@@ -393,48 +417,68 @@ class ShutterActivity : ScreenActivity() {
             }
         )
         showTransfer()
-        // A tint of its own hides the disabled look, so it is faded here.
-        binding.shutterButton.alpha = if (binding.shutterButton.isEnabled) 1f else 0.38f
+
+        val status = binding.status
         // Offered while the camera's Wi-Fi is in range and Bluetooth does not reach it.
         val offerWifi = !ready && photos !is CameraPhotos.State.Ready && !busy &&
             FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
-        binding.cameraWifiButton.visibility = if (offerWifi) View.VISIBLE else View.GONE
-        // The last failure stays readable above the button until the next try.
-        binding.stateText.text = when {
-            Prefs(this).cameraAddress.isEmpty() -> getString(R.string.camera_state_unchosen)
-            !Prefs(this).cameraEnabled -> getString(R.string.shutter_link_off)
+        status.cameraWifiButton.visibility = if (offerWifi) View.VISIBLE else View.GONE
+        status.statusDot.backgroundTintList = ContextCompat.getColorStateList(this, CameraStatus.current(this, prefs).color)
+        // The last failure stays readable until the next try.
+        status.stateText.text = when {
+            prefs.cameraAddress.isEmpty() -> getString(R.string.camera_state_unchosen)
+            !prefs.cameraEnabled -> getString(R.string.shutter_link_off)
             photos is CameraPhotos.State.Failed -> photos.reason
             ready -> getString(R.string.shutter_ready)
             FujifilmCamera.isOn(this) -> getString(R.string.camera_sync_connecting)
             else -> getString(R.string.camera_state_disconnected)
         }
+        status.cameraStatusSub.text = listOf(
+            when {
+                ready -> R.string.shutter_bt_ready
+                CameraLinkService.running -> R.string.shutter_bt_connecting
+                else -> R.string.shutter_bt_off
+            },
+            if (joined) R.string.shutter_wifi_joined else R.string.shutter_wifi_idle,
+        ).joinToString(" · ") { getString(it) }
+        status.chipGeo.setText(if (prefs.cameraGeoEnabled) R.string.chip_geo_on else R.string.chip_geo_off)
+        status.chipRaw.setText(if (prefs.cameraRaw) R.string.chip_raw_jpg else R.string.chip_jpg_only)
+        status.chipProtect.setText(if (prefs.cameraDeleteAllowed) R.string.chip_card_delete else R.string.chip_card_protected)
     }
 
     /** Getting connected, or connected again after a drop in the middle of an import. */
     private fun transferBusy(): Boolean =
         CameraPhotos.state is CameraPhotos.State.Busy && (CameraPhotos.importing == null || CameraPhotos.reconnecting)
 
-    /** The ring and the line under the download button: how far the import is, and at what speed. */
+    /** The ring around the download icon and the lines under it: how far the import is, and at what speed. */
     private fun showTransfer() {
+        val download = binding.actions
         val importing = CameraPhotos.importing?.takeUnless { CameraPhotos.reconnecting }
         val busy = transferBusy()
         val progress = CameraPhotos.progress
-        binding.downloadProgress.visibility = if (importing != null || busy) View.VISIBLE else View.INVISIBLE
+        val ring = download.downloadProgress
+        ring.visibility = if (importing != null || busy) View.VISIBLE else View.INVISIBLE
         if (importing != null) {
-            binding.downloadProgress.isIndeterminate = false
+            ring.isIndeterminate = false
             val percent = progress?.let(CameraTransfer::overallPercent) ?: (importing.first * 100 / importing.second.coerceAtLeast(1))
-            binding.downloadProgress.setProgressCompat(percent, true)
-        } else if (busy && !binding.downloadProgress.isIndeterminate) {
-            binding.downloadProgress.visibility = View.INVISIBLE
-            binding.downloadProgress.isIndeterminate = true
-            binding.downloadProgress.visibility = View.VISIBLE
+            ring.setProgressCompat(percent, true)
+        } else if (busy && !ring.isIndeterminate) {
+            ring.visibility = View.INVISIBLE
+            ring.isIndeterminate = true
+            ring.visibility = View.VISIBLE
         }
-        binding.downloadText.text = when {
-            importing != null -> getString(R.string.photos_progress, importing.first + 1, importing.second) +
-                (progress?.let { "\n" + CameraTransfer.describe(it) } ?: "")
+        download.downloadText.text = when {
+            importing != null -> getString(R.string.photos_progress, importing.first + 1, importing.second)
             busy -> (CameraPhotos.state as CameraPhotos.State.Busy).let { it.detail ?: getString(it.step) }
             CameraPhotos.active -> getString(R.string.photos_disconnect_short)
-            else -> getString(R.string.photos_download_short)
+            else -> getString(R.string.shutter_download_title)
+        }
+        download.downloadSubtext.text = when {
+            importing != null -> progress?.let(CameraTransfer::describe).orEmpty()
+            busy -> ""
+            CameraPhotos.active -> getString(R.string.shutter_download_sub_joined)
+            CameraLinkService.instance?.ready == true -> getString(R.string.shutter_download_sub_ready)
+            else -> getString(R.string.shutter_download_sub_offline)
         }
     }
 
@@ -444,6 +488,7 @@ class ShutterActivity : ScreenActivity() {
         /** Opened for the shutter itself, from the gallery: never sent on to the gallery. */
         const val EXTRA_SHUTTER = "shutter"
         private const val HINT_TICK_MS = 60_000L
+        private const val DISABLED_ALPHA = 0.38f
         private const val HINT_FRESH_MS = 5 * 60_000L
         /** The surroundings set by hand, for the spot they were set at. */
         private var placeOverride: Pair<String, FilmHint.Place>? = null

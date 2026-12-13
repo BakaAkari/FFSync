@@ -33,6 +33,7 @@ import androidx.transition.ChangeBounds
 import androidx.transition.TransitionManager
 import com.google.android.material.snackbar.Snackbar
 import pl.mwgo.ffsync.databinding.ActivityPhotoViewerBinding
+import pl.mwgo.ffsync.databinding.IncludeLinkPillBinding
 import java.util.Calendar
 import java.util.concurrent.Executors
 
@@ -407,8 +408,10 @@ class PhotoViewerActivity : ScreenActivity() {
                 }
             }
         }
-        binding.emptyText.visibility = if (photos.isEmpty()) View.VISIBLE else View.GONE
-        binding.emptyText.text = note ?: getString(R.string.photos_none)
+        binding.emptyScroll.visibility = if (photos.isEmpty()) View.VISIBLE else View.GONE
+        binding.emptyText.text = note ?: getString(
+            if (Prefs(this).cameraAddress.isEmpty()) R.string.photos_empty_hint_unchosen else R.string.photos_empty_hint,
+        )
         binding.stateText.visibility = if (note != null && photos.isNotEmpty()) View.VISIBLE else View.GONE
         binding.stateText.text = note
     }
@@ -447,27 +450,10 @@ class PhotoViewerActivity : ScreenActivity() {
         // On as the camera notification says, though Bluetooth may lag after a session on Wi-Fi.
         linkOn = CameraLinkService.instance?.ready == true || CameraPhotos.active ||
             (FujifilmCamera.isWatched(this) && FujifilmCamera.isOn(this))
-        val joined = state is CameraPhotos.State.Ready || state is CameraPhotos.State.Busy
-        binding.cameraLink.setImageResource(if (joined) R.drawable.ic_wifi else R.drawable.ic_wifi_off)
-        binding.cameraLink.imageTintList = android.content.res.ColorStateList.valueOf(
-            if (state is CameraPhotos.State.Ready) LINK_ACCENT else android.graphics.Color.WHITE,
-        )
-        binding.cameraLinkBox.contentDescription = getString(if (joined) R.string.photos_camera_disconnect else R.string.photos_camera_connect)
-        // Joining brings down everything still only on the camera; leaving stops that.
-        binding.cameraLinkBox.setOnClickListener {
-            when {
-                // Stopped at the end of the chunk being read, then left; a cut mid-transfer upsets the camera.
-                CameraPhotos.downloading -> CameraPhotos.stopImport()
-                // Joined when the viewer opened, with pictures still to bring down: those first.
-                joined && listed.none { it.uri == null } -> CameraPhotos.close()
-                else -> importRemaining()
-            }
-            refresh()
-        }
 
         val transfer = CameraPhotos.importing?.takeIf { !CameraPhotos.reconnecting }
         val moving = CameraPhotos.progress?.takeIf { !CameraPhotos.reconnecting }
-        binding.cameraLinkLabel.text = when {
+        val label = when {
             CameraPhotos.reconnecting -> getString(R.string.photos_link_reconnecting)
             transfer != null && transfer.second > 1 -> {
                 val rate = moving?.takeIf { it.bytesPerSecond > 0 }?.let { "${CameraTransfer.megabytes(it.bytesPerSecond)}/s" }
@@ -478,19 +464,19 @@ class PhotoViewerActivity : ScreenActivity() {
             state is CameraPhotos.State.Ready -> getString(R.string.photos_link_connected)
             else -> getString(R.string.photos_link_connect)
         }
-
         // The whole import, the picture under way counted by its part, so a long one does not leave the ring standing.
         val overall = transfer?.let { (index, count) ->
             val part = moving?.let(CameraTransfer::percent) ?: 0
             ((index + part / 100.0) * 100 / count).toInt().coerceIn(0, 100)
         }
-        val ring = binding.cameraLinkProgress
-        when {
-            overall != null -> indicate(ring, overall)
-            state is CameraPhotos.State.Busy || moving != null -> indicate(ring, moving?.takeIf { it.totalBytes > 0 }?.let(CameraTransfer::percent))
-            else -> ring.visibility = View.INVISIBLE
+        val ring = when {
+            overall != null -> LinkRing.Filling(overall)
+            state is CameraPhotos.State.Busy || moving != null ->
+                LinkRing.Filling(moving?.takeIf { it.totalBytes > 0 }?.let(CameraTransfer::percent))
+            else -> LinkRing.Off
         }
-        binding.cameraLink.visibility = if (ring.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+        bindLinkPill(binding.gridLink, state, label, ring)
+        bindLinkPill(binding.cameraLinkBox, state, label, ring)
 
         val line = binding.transferProgressBar
         when {
@@ -498,7 +484,105 @@ class PhotoViewerActivity : ScreenActivity() {
             transfer != null && transfer.second > 1 && overall != null -> indicate(line, overall)
             else -> indicate(line, moving.takeIf { it.totalBytes > 0 }?.let(CameraTransfer::percent))
         }
+        updateDashboard()
         updateChrome()
+    }
+
+    /** The ring around the Wi-Fi icon: out of sight, or filling to a percent, or turning without one. */
+    private sealed interface LinkRing {
+        data object Off : LinkRing
+        data class Filling(val percent: Int?) : LinkRing
+    }
+
+    /** The same status in the header over the tiles and over one picture. */
+    private fun bindLinkPill(pill: IncludeLinkPillBinding, state: CameraPhotos.State, label: String, ring: LinkRing) {
+        val joined = state is CameraPhotos.State.Ready || state is CameraPhotos.State.Busy
+        pill.cameraLink.setImageResource(if (joined) R.drawable.ic_wifi else R.drawable.ic_wifi_off)
+        pill.cameraLink.imageTintList = android.content.res.ColorStateList.valueOf(
+            if (state is CameraPhotos.State.Ready) LINK_ACCENT else android.graphics.Color.WHITE,
+        )
+        pill.root.contentDescription = getString(if (joined) R.string.photos_camera_disconnect else R.string.photos_camera_connect)
+        pill.cameraLinkLabel.text = label
+        when (ring) {
+            is LinkRing.Filling -> indicate(pill.cameraLinkProgress, ring.percent)
+            LinkRing.Off -> pill.cameraLinkProgress.visibility = View.INVISIBLE
+        }
+        pill.cameraLink.visibility = if (pill.cameraLinkProgress.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+    }
+
+    /** Joining brings down everything still only on the camera; leaving stops that. */
+    private fun onLinkPill() {
+        val state = CameraPhotos.state
+        val joined = state is CameraPhotos.State.Ready || state is CameraPhotos.State.Busy
+        when {
+            // Stopped at the end of the chunk being read, then left; a cut mid-transfer upsets the camera.
+            CameraPhotos.downloading -> CameraPhotos.stopImport()
+            // Joined when the viewer opened, with pictures still to bring down: those first.
+            joined && listed.none { it.uri == null } -> CameraPhotos.close()
+            else -> importRemaining()
+        }
+        refresh()
+    }
+
+    /** What the dashboard's main button does now, from pairing to stopping a transfer. */
+    private enum class EmptyAction(@param:androidx.annotation.StringRes val label: Int, @param:androidx.annotation.DrawableRes val icon: Int) {
+        PAIR(R.string.empty_action_pair, R.drawable.ic_settings),
+        ENABLE(R.string.empty_action_enable, R.drawable.ic_stat_camera),
+        STOP(R.string.empty_action_stop, R.drawable.ic_stop),
+        IMPORT(R.string.empty_action_import, R.drawable.ic_download),
+        WIFI(R.string.empty_action_wifi, R.drawable.ic_wifi),
+        CHECK(R.string.empty_action_check, R.drawable.ic_settings),
+    }
+
+    private var emptyAction = EmptyAction.CHECK
+
+    /** The header's title and count, and the dashboard shown while there is nothing to show. */
+    private fun updateDashboard() {
+        val prefs = Prefs(this)
+        val name = prefs.cameraName.ifEmpty { getString(R.string.app_name) }
+        val status = CameraStatus.current(this, prefs)
+        binding.gridTitle.text = name
+        binding.gridSubtitle.text = when {
+            photos.isNotEmpty() -> resources.getQuantityString(R.plurals.photos_count, photos.size, photos.size)
+            status.linked -> getString(status.label)
+            else -> getString(R.string.photos_subtitle_version, getString(status.label), BuildConfig.VERSION_NAME)
+        }
+        if (photos.isNotEmpty()) return
+
+        val color = androidx.core.content.ContextCompat.getColorStateList(this, status.color)
+        binding.emptyStatusDot.backgroundTintList = color
+        binding.emptyCameraName.text = name
+        binding.emptyStatusBadge.text = getString(status.label)
+        binding.emptyStatusBadge.setTextColor(color)
+        binding.emptyChipRaw.setText(if (prefs.cameraRaw) R.string.chip_raw_jpg else R.string.chip_jpg_only)
+        binding.emptyChipProtect.setText(if (prefs.cameraDeleteAllowed) R.string.chip_card_delete else R.string.chip_card_protected)
+        binding.emptyChipFast.visibility = if (prefs.cameraFastList) View.VISIBLE else View.GONE
+
+        emptyAction = when {
+            prefs.cameraAddress.isEmpty() -> EmptyAction.PAIR
+            !prefs.cameraEnabled -> EmptyAction.ENABLE
+            CameraPhotos.downloading -> EmptyAction.STOP
+            CameraPhotos.reachable -> EmptyAction.IMPORT
+            prefs.cameraWifi.isNotEmpty() -> EmptyAction.WIFI
+            else -> EmptyAction.CHECK
+        }
+        binding.emptyPrimaryAction.setText(emptyAction.label)
+        binding.emptyPrimaryAction.setIconResource(emptyAction.icon)
+    }
+
+    private fun runEmptyAction() {
+        when (emptyAction) {
+            EmptyAction.PAIR, EmptyAction.CHECK -> openSettings()
+            EmptyAction.ENABLE -> {
+                Prefs(this).cameraEnabled = true
+                FujifilmCamera.watch(this)
+                updateCameraLink()
+            }
+            EmptyAction.STOP -> CameraPhotos.stopImport()
+            EmptyAction.IMPORT -> importRemaining()
+            EmptyAction.WIFI -> CameraPhotos.connect(this) { refresh() }
+        }
+        refresh()
     }
 
     /** Shown filling to [percent], or turning without one; the mode is changed only while out of sight, as the indicator demands. */
@@ -550,10 +634,10 @@ class PhotoViewerActivity : ScreenActivity() {
             binding.gridTopBar.updatePadding(left = bars.left, top = bars.top, right = bars.right)
             binding.viewerBottomBar.updatePadding(left = bars.left + dp(4), right = bars.right + dp(4), bottom = bars.bottom + dp(4))
             binding.selectionBar.updatePadding(left = bars.left + dp(8), right = bars.right + dp(8), bottom = bars.bottom + dp(6))
-            (binding.cameraLinkBox.layoutParams as ViewGroup.MarginLayoutParams).let {
+            (binding.cameraLinkBox.root.layoutParams as ViewGroup.MarginLayoutParams).let {
                 it.topMargin = bars.top + dp(8)
                 it.marginEnd = bars.right + dp(8)
-                binding.cameraLinkBox.layoutParams = it
+                binding.cameraLinkBox.root.layoutParams = it
             }
             (binding.transferProgressBar.layoutParams as ViewGroup.MarginLayoutParams).let {
                 it.topMargin = bars.top
@@ -566,6 +650,15 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
+    /** Opened from the shutter screen, it is still there underneath. */
+    private fun openShutter() {
+        if (home) {
+            startActivity(android.content.Intent(this, ShutterActivity::class.java).putExtra(ShutterActivity.EXTRA_SHUTTER, true))
+        } else {
+            finish()
+        }
+    }
+
     private fun wireChrome() {
         binding.viewerBack.setOnClickListener { showGrid() }
         binding.viewerDownload.setOnClickListener { currentPhoto()?.let { downloadOne(it) } }
@@ -573,16 +666,16 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.viewerEdit.setOnClickListener { editCurrent() }
         binding.viewerInfo.setOnClickListener { openInfoForCurrent() }
         binding.viewerDelete.setOnClickListener { deleteCurrent() }
-        binding.navShutter.setOnClickListener {
-            // Opened from the shutter screen, it is still there underneath.
-            if (home) {
-                startActivity(android.content.Intent(this, ShutterActivity::class.java).putExtra(ShutterActivity.EXTRA_SHUTTER, true))
-            } else {
-                finish()
-            }
-        }
-        binding.navSettings.setOnClickListener { startActivity(android.content.Intent(this, CameraActivity::class.java)) }
+        binding.navShutter.setOnClickListener { openShutter() }
+        binding.navSettings.setOnClickListener { openSettings() }
+        listOf(binding.gridLink, binding.cameraLinkBox).forEach { pill -> pill.root.setOnClickListener { onLinkPill() } }
+        binding.emptyCardShutter.setOnClickListener { openShutter() }
+        binding.emptyCardSettings.setOnClickListener { openSettings() }
+        binding.emptyPrimaryAction.setOnClickListener { runEmptyAction() }
+        binding.emptyFooter.text = getString(R.string.empty_footer, BuildConfig.VERSION_NAME)
     }
+
+    private fun openSettings() = startActivity(android.content.Intent(this, CameraActivity::class.java))
 
     /**
      * Over one picture the bars and the camera's status follow the tap, and
@@ -594,7 +687,9 @@ class PhotoViewerActivity : ScreenActivity() {
         fade(binding.viewerTopBar, bars, animate)
         fade(binding.viewerBottomBar, bars, animate)
         fade(binding.gridTopBar, !onPicture, animate, hidden = View.INVISIBLE)
-        fade(binding.cameraLinkBox, linkOn && (if (onPicture) bars else true), animate)
+        // Over the tiles the status sits in their header, over one picture in its corner: never over the buttons.
+        fade(binding.cameraLinkBox.root, linkOn && bars, animate)
+        fade(binding.gridLink.root, linkOn, animate)
         layoutBottomRoom()
     }
 
@@ -628,6 +723,12 @@ class PhotoViewerActivity : ScreenActivity() {
         val room = binding.gridTopBar.height.takeIf { it > 0 } ?: (insetTop + dp(HEADER_DP))
         if (binding.grid.paddingTop != room) binding.grid.updatePadding(top = room)
         binding.toNewest.translationY = room.toFloat()
+        binding.emptyScroll.updatePadding(
+            left = insetLeft,
+            top = room + dp(EMPTY_GAP_DP),
+            right = insetRight,
+            bottom = insetBottom + dp(EMPTY_GAP_DP),
+        )
     }
 
     /** What the bars at the bottom cover, the navigation bar included. */
@@ -2202,6 +2303,8 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val ANIMATION_MS = 220L
         /** The header over the tiles before it is laid out: its row of buttons. */
         private const val HEADER_DP = 56
+        /** The dashboard's room above and below its cards. */
+        private const val EMPTY_GAP_DP = 16
         private const val DISABLED_ALPHA = 0.38f
         private val PILL_ON = android.graphics.Color.argb(0xF2, 0xFF, 0xFF, 0xFF)
         private val PILL_OFF = android.graphics.Color.argb(0x99, 0x00, 0x00, 0x00)

@@ -26,4 +26,40 @@
         <item name="android:textAppearance">?attr/textAppearanceLabelLarge</item>
         <item name="android:textColor">?attr/colorPrimary</item>
     </style>
+
+    <!-- A compact status chip on the shutter screen, following the theme. -->
+    <style name="StatusChip" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:backgroundTint">?attr/colorSecondaryContainer</item>
+        <item name="android:paddingHorizontal">10dp</item>
+        <item name="android:paddingVertical">4dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelMedium</item>
+        <item name="android:textColor">?attr/colorOnSecondaryContainer</item>
+    </style>
+
+    <!-- The same chip on the black gallery. -->
+    <style name="GalleryChip" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:paddingHorizontal">10dp</item>
+        <item name="android:paddingVertical">4dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/gallery_subtext</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <!-- A dark card on the black gallery. -->
+    <style name="GalleryCard" parent="Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">@color/gallery_card_bg</item>
+        <item name="strokeColor">@color/gallery_card_stroke</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="cardCornerRadius">16dp</item>
+    </style>
 </resources>

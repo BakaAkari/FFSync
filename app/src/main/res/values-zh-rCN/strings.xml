@@ -270,4 +270,49 @@
     <string name="share_mode_frame_detail">白边 + 机型 / 镜头 / 参数 / 胶片模拟</string>
     <string name="share_preparing">正在准备 %1$d 张分享图…</string>
     <string name="share_failed">无法生成分享图片</string>
+
+    <!-- v0.3：空相册仪表盘与快门控制中心。 -->
+    <plurals name="photos_count">
+        <item quantity="other">%d 张照片</item>
+    </plurals>
+    <string name="status_unchosen">未选择相机</string>
+    <string name="status_off">相机通信已关闭</string>
+    <string name="status_wifi">Wi-Fi 已连接</string>
+    <string name="status_bluetooth">蓝牙就绪</string>
+    <string name="status_connecting">正在连接</string>
+    <string name="status_failed">连接失败</string>
+    <string name="status_standby">待机 / 未在范围内</string>
+    <string name="photos_empty_hint">开启相机后蓝牙自动保持定位同步；点击下方可一键连接相机 Wi-Fi 导图。</string>
+    <string name="photos_empty_hint_unchosen">配对富士相机后，即可同步定位并导入相机里的照片。</string>
+    <string name="chip_raw_jpg">RAW + JPG</string>
+    <string name="chip_jpg_only">仅 JPEG</string>
+    <string name="chip_card_protected">存储卡只读保护</string>
+    <string name="chip_card_delete">允许删卡</string>
+    <string name="chip_fast_list">极速列表</string>
+    <string name="chip_geo_on">定位同步开</string>
+    <string name="chip_geo_off">定位同步关</string>
+    <string name="empty_action_pair">配对并选择相机</string>
+    <string name="empty_action_enable">开启相机后台通信</string>
+    <string name="empty_action_stop">停止传输</string>
+    <string name="empty_action_import">连接并导入新照片</string>
+    <string name="empty_action_wifi">手动连接相机 Wi-Fi</string>
+    <string name="empty_action_check">检查相机连接与设置</string>
+    <string name="card_shutter_sub">远程拍摄与胶片建议</string>
+    <string name="card_settings_sub">配对、定位、RAF 与诊断</string>
+    <string name="empty_footer">FFSync %1$s · 102MP 1:1 验焦 · 富士胶片模拟 · EXIF 展框分享</string>
+    <string name="shutter_bt_ready">蓝牙已连接</string>
+    <string name="shutter_bt_connecting">蓝牙连接中</string>
+    <string name="shutter_bt_off">蓝牙未连接</string>
+    <string name="shutter_wifi_joined">已连接相机 Wi-Fi</string>
+    <string name="shutter_wifi_idle">Wi-Fi 未连接</string>
+    <string name="shutter_download_title">导入新照片</string>
+    <string name="shutter_download_sub_ready">经相机 Wi-Fi 导入</string>
+    <string name="shutter_download_sub_offline">需先连接蓝牙</string>
+    <string name="shutter_download_sub_joined">点按断开相机 Wi-Fi</string>
+    <string name="shutter_browse_title">照片相册</string>
+    <string name="shutter_browse_sub">长按直接同步新图</string>
+    <string name="shutter_avail_bluetooth">需蓝牙连接</string>
+    <string name="shutter_avail_wifi">Wi-Fi 传输中不可用</string>
+    <string name="film_card_title">胶片模拟建议</string>
+    <string name="film_card_sub">按当前光线与环境推荐</string>
 </resources>
