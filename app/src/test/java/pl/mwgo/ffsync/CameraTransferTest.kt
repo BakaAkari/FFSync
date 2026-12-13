@@ -289,4 +289,16 @@ class CameraTransferTest {
     }
 
     // endregion
+
+    @Test
+    fun `selection sizes in megabytes below a gigabyte, then gigabytes`() {
+        assertEquals("0.0 MB", CameraTransfer.formatBytes(0))
+        assertEquals("0.0 MB", CameraTransfer.formatBytes(-5))
+        assertEquals("182.4 MB", CameraTransfer.formatBytes(182_400_000))
+        assertEquals("999.9 MB", CameraTransfer.formatBytes(999_940_000))
+        assertEquals("1.00 GB", CameraTransfer.formatBytes(999_950_000))
+        assertEquals("1.42 GB", CameraTransfer.formatBytes(1_420_000_000))
+        // Fourteen GFX100S II RAFs of about 150 MB.
+        assertEquals("2.10 GB", CameraTransfer.formatBytes(14 * 150_000_000L))
+    }
 }

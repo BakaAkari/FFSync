@@ -3,8 +3,11 @@ package pl.mwgo.ffsync
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -16,6 +19,8 @@ import androidx.appcompat.widget.AppCompatImageView
  * Zoomed in, it keeps the swipe to itself for panning; at the fitted size the
  * sideways swipe goes to the pager around it, an upward or downward drag is
  * handed to the owner as it goes, and pinching further in asks for the grid.
+ * Zoomed well in, the owner may lay a sharper piece of the original over the
+ * part shown, see [onViewportChanged] and [setDetailRegion].
  */
 class ZoomImageView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
     AppCompatImageView(context, attrs) {
@@ -45,6 +50,25 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
 
     /** Two fingers pinched in while the whole picture already shows. */
     var onPinchOut: (() -> Unit)? = null
+
+    /**
+     * Zoomed in past [DETAIL_FROM] and settled for a moment: the part of the
+     * picture in sight, in the bitmap's own pixels, and the zoom over the fitted size.
+     */
+    var onViewportChanged: ((visibleImageRect: RectF, scale: Float, viewW: Int, viewH: Int) -> Unit)? = null
+
+    /**
+     * The width of the original the bitmap was scaled down from, once upright,
+     * so the zoom can go as far as its own pixels; 0 when it is the bitmap's.
+     */
+    var fullWidth = 0
+
+    /** A sharper piece of the original over the bitmap, and where on the bitmap it lies. */
+    private var detailBitmap: Bitmap? = null
+    private var detailSrcRectInBase: RectF? = null
+    private val detailPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val detailDst = RectF()
+    private val settled = Runnable { reportViewport() }
 
     private var pinchBelowFit = 1f
     /** Only a pinch begun on the whole picture leads to the grid, not one zooming back out. */
@@ -171,6 +195,74 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         post { reset() }
     }
 
+    override fun setImageDrawable(drawable: Drawable?) {
+        // Also reached from the constructor, before this class's fields are set up.
+        detailBitmap = null
+        detailSrcRectInBase = null
+        fullWidth = 0
+        super.setImageDrawable(drawable)
+    }
+
+    /** Where on the bitmap the sharper piece lies, if there is one. */
+    val detailRect: RectF? get() = detailSrcRectInBase
+
+    /** [bitmap] drawn over [baseRect] of the picture, in the bitmap's pixels; null takes it away. */
+    fun setDetailRegion(bitmap: Bitmap?, baseRect: RectF?) {
+        detailBitmap = bitmap?.takeIf { baseRect != null }
+        detailSrcRectInBase = baseRect?.takeIf { bitmap != null }
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val detail = detailBitmap ?: return
+        val rect = detailSrcRectInBase ?: return
+        drawMatrix.mapRect(detailDst, rect)
+        detailDst.offset(paddingLeft.toFloat(), paddingTop.toFloat())
+        canvas.drawBitmap(detail, null, detailDst, detailPaint)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Its piece was dropped when it went out of the window; asked for again if still zoomed in.
+        viewportMoved()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        removeCallbacks(settled)
+        setDetailRegion(null, null)
+    }
+
+    /** Asked again each time the picture moves; told once it has stayed put for [SETTLE_MS]. */
+    private fun viewportMoved() {
+        removeCallbacks(settled)
+        if (scale <= DETAIL_UNTIL) {
+            if (detailBitmap != null) setDetailRegion(null, null)
+            return
+        }
+        if (scale > DETAIL_FROM && onViewportChanged != null) postDelayed(settled, SETTLE_MS)
+    }
+
+    private fun reportViewport() {
+        val image = drawable ?: return
+        if (scale <= DETAIL_FROM || width == 0 || height == 0) return
+        val inverse = Matrix()
+        if (!drawMatrix.invert(inverse)) return
+        val visible = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        inverse.mapRect(visible)
+        if (!visible.intersect(0f, 0f, image.intrinsicWidth.toFloat(), image.intrinsicHeight.toFloat())) return
+        onViewportChanged?.invoke(visible, scale, width, height)
+    }
+
+    /** How far in the zoom goes: past the original's own pixels when it is much larger than the bitmap. */
+    private fun maxZoom(): Float {
+        val image = drawable ?: return MAX_ZOOM
+        val shown = image.intrinsicWidth * fitScale
+        if (fullWidth <= 0 || shown <= 0f) return MAX_ZOOM
+        return (fullWidth / shown * NATIVE_OVERSHOOT).coerceIn(MAX_ZOOM, MAX_NATIVE_ZOOM)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         reset()
@@ -204,10 +296,11 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         drawMatrix.postScale(fitScale, fitScale)
         drawMatrix.postTranslate((width - w * fitScale) / 2, (height - h * fitScale) / 2)
         imageMatrix = drawMatrix
+        viewportMoved()
     }
 
     private fun zoomBy(factor: Float, x: Float, y: Float) {
-        val target = (scale * factor).coerceIn(1f, MAX_ZOOM)
+        val target = (scale * factor).coerceIn(1f, maxZoom())
         val applied = target / scale
         scale = target
         drawMatrix.postScale(applied, applied, x, y)
@@ -233,11 +326,20 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         }
         drawMatrix.postTranslate(dx, dy)
         imageMatrix = drawMatrix
+        viewportMoved()
     }
 
     private companion object {
         const val MAX_ZOOM = 8f
-        const val DOUBLE_TAP_ZOOM = 3f
+        /** A 102 MP frame on a phone 1200 pixels wide reaches its own pixels near 10×. */
+        const val MAX_NATIVE_ZOOM = 24f
+        /** Beyond 1:1, a little, to judge focus on a pixel. */
+        const val NATIVE_OVERSHOOT = 1.5f
+        const val DOUBLE_TAP_ZOOM = 3.5f
+        /** Zoomed in past this the owner is asked for a sharper piece; back under [DETAIL_UNTIL] it goes. */
+        const val DETAIL_FROM = 1.35f
+        const val DETAIL_UNTIL = 1.15f
+        const val SETTLE_MS = 140L
         const val PINCH_TO_GRID = 0.75f
     }
 }

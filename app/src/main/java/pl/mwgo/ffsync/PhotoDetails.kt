@@ -14,6 +14,14 @@ class PhotoDetails(
     val focal35: Int?,
     val size: String?,
     val location: Pair<Double, Double>?,
+    /** From the Fujifilm MakerNote, see [FujifilmExif]. */
+    val filmSimulation: String? = null,
+    val dynamicRange: String? = null,
+    /** The exposure as numbers, for the frame of a shared copy, see [ShareExport.formatCaption]. */
+    val focalMm: Double? = null,
+    val fNumber: Double? = null,
+    val exposureSeconds: Double? = null,
+    val iso: Int? = null,
 ) {
     companion object {
         /** Off the main thread: it reads the file. A film has no EXIF, only its size. */
@@ -33,15 +41,18 @@ class PhotoDetails(
             }
             val lens = exif.getAttribute(ExifInterface.TAG_LENS_MODEL)?.trim()?.takeIf { it.isNotEmpty() }
 
-            val aperture = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }
-                ?.let { "f/" + trimmed(it) }
-            val time = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 }?.let(::shutter)
-            val iso = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0).takeIf { it > 0 }?.let { "ISO $it" }
+            val fNumber = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }
+            val aperture = fNumber?.let { "f/" + trimmed(it) }
+            val seconds = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 }
+            val time = seconds?.let(::shutter)
+            val isoValue = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0).takeIf { it > 0 }
+            val iso = isoValue?.let { "ISO $it" }
             val bias = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_BIAS_VALUE, 0.0).takeIf { kotlin.math.abs(it) >= 0.05 }
                 ?.let { String.format(Locale.US, "%+.1f EV", it) }
             val exposure = listOfNotNull(aperture, time, iso, bias).joinToString(" · ").takeIf { it.isNotEmpty() }
 
-            val focal = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0).takeIf { it > 0 }?.let { trimmed(it) + " mm" }
+            val focalMm = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0).takeIf { it > 0 }
+            val focal = focalMm?.let { trimmed(it) + " mm" }
             val focal35 = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0).takeIf { it > 0 }
 
             val width = exif.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0).takeIf { it > 0 }
@@ -56,7 +67,17 @@ class PhotoDetails(
             val size = listOfNotNull(pixels, bytes?.let { megabytes(it) }).joinToString(" · ").takeIf { it.isNotEmpty() }
 
             val location = exif.latLong?.takeIf { it[0] != 0.0 || it[1] != 0.0 }?.let { it[0] to it[1] }
-            return PhotoDetails(camera, lens, exposure, focal, focal35, size, location)
+            // Read apart: the platform's EXIF reader leaves the MakerNote unparsed.
+            val fuji = runCatching { resolver.openInputStream(uri)?.use(FujifilmExif::read) }.getOrNull()
+            return PhotoDetails(
+                camera, lens, exposure, focal, focal35, size, location,
+                filmSimulation = fuji?.filmSimulation,
+                dynamicRange = fuji?.dynamicRange,
+                focalMm = focalMm,
+                fNumber = fNumber,
+                exposureSeconds = seconds,
+                iso = isoValue,
+            )
         }
 
         private fun megabytes(bytes: Long) = String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)

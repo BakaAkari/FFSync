@@ -3,6 +3,8 @@ package pl.mwgo.ffsync
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -51,6 +53,8 @@ class PhotoViewerActivity : ScreenActivity() {
     private val pages = Pages()
     private val tiles = Tiles()
     private val decoder = Executors.newFixedThreadPool(2)
+    /** Lighter copies made to share, one after the other, out of the decoder's way. */
+    private val exporter = Executors.newSingleThreadExecutor()
     private val lister = Executors.newSingleThreadExecutor()
     private var listing = false
     private var listAgain = false
@@ -188,8 +192,9 @@ class PhotoViewerActivity : ScreenActivity() {
         wireChrome()
         // While the selection comes down, the cross stops that at the end of the chunk being read.
         binding.selectionClose.setOnClickListener { if (downloadingSelection) CameraPhotos.stopImport() else endSelection() }
-        binding.selectionDownload.setOnClickListener { downloadSelection() }
-        binding.selectionShare.setOnClickListener { shareSelection() }
+        binding.selectionDownload.setOnClickListener { confirmTransfer(share = false) { jpegOnly -> downloadSelection(skipRaw = jpegOnly) } }
+        binding.selectionShare.setOnClickListener { confirmTransfer(share = true) { jpegOnly -> shareSelection(jpegOnly) } }
+        binding.selectionAll.setOnClickListener { toggleAll() }
         binding.selectionDelete.setOnClickListener { confirmDeleteSelection() }
         syncOnOpen = savedInstanceState == null && intent.getBooleanExtra(EXTRA_SYNC, false)
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_GRID, false)) {
@@ -307,7 +312,9 @@ class PhotoViewerActivity : ScreenActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.releaseRegion() }
         decoder.shutdownNow()
+        exporter.shutdown()
         lister.shutdown()
     }
 
@@ -696,8 +703,8 @@ class PhotoViewerActivity : ScreenActivity() {
         val photo = currentPhoto() ?: return
         val uri = photo.uri
         when {
-            uri != null -> share(listOf(uri), listOf(photo))
-            CameraPhotos.reachable -> downloadOne(photo) { fetched -> share(listOf(fetched), listOf(photo.copy(uri = fetched))) }
+            uri != null -> shareChoosing(listOf(photo))
+            CameraPhotos.reachable -> downloadOne(photo) { fetched -> shareChoosing(listOf(photo.copy(uri = fetched))) }
             else -> snack(getString(R.string.photos_switch_camera_on)).show()
         }
     }
@@ -902,6 +909,7 @@ class PhotoViewerActivity : ScreenActivity() {
         photo.takeIf { it.taken > 0 }?.let {
             addInfoRow(getString(R.string.info_taken), DateUtils.formatDateTime(this, it.taken, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME))
         }
+        showHistogram(image)
         val uri = photo.uri
         if (uri == null) {
             addInfoRow(getString(R.string.info_where), getString(R.string.info_on_camera))
@@ -921,9 +929,42 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.infoPanel.translationY = binding.root.height.toFloat()
     }
 
+    /** The levels of the picture shown, small or a camera's preview alike, worked out on a copy a few hundred pixels across. */
+    private fun showHistogram(image: ZoomImageView) {
+        val view = binding.infoHistogram
+        view.visibility = View.GONE
+        val shown = (image.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return
+        runCatching {
+            decoder.execute {
+                val histogram = runCatching { histogramOf(shown) }.getOrNull() ?: return@execute
+                main.post {
+                    if (infoImage !== image || isDestroyed) return@post
+                    view.show(histogram)
+                    view.visibility = View.VISIBLE
+                    refitInfo()
+                }
+            }
+        }
+    }
+
+    private fun histogramOf(bitmap: Bitmap): Exposure.Histogram {
+        val (w, h) = ShareExport.fitDimensions(bitmap.width, bitmap.height, HISTOGRAM_SIDE)
+        var small = if (w != bitmap.width || bitmap.config == Bitmap.Config.HARDWARE) Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
+        if (small.config == Bitmap.Config.HARDWARE) small = small.copy(Bitmap.Config.ARGB_8888, false)
+        return Exposure.apply(small, null, 0)
+    }
+
+    /** Grown by what was read later: refitted, and kept at the same place in its travel. */
+    private fun refitInfo() {
+        infoImage?.let(::fitInfoPanel)
+        binding.infoPanel.post { infoImage?.let { setInfoProgress(it, infoProgress) } }
+    }
+
     private fun showDetails(photo: CameraPhotos.Photo, details: PhotoDetails) {
         details.camera?.let { addInfoRow(getString(R.string.info_camera), it) }
         details.lens?.let { addInfoRow(getString(R.string.info_lens), it) }
+        details.filmSimulation?.let { addInfoRow(getString(R.string.info_film), it) }
+        details.dynamicRange?.takeIf { it != "DR100" }?.let { addInfoRow(getString(R.string.info_dynamic_range), it) }
         details.exposure?.let { addInfoRow(getString(R.string.info_exposure), it) }
         details.focal?.let { focal ->
             addInfoRow(getString(R.string.info_focal), details.focal35?.let { getString(R.string.info_focal_equivalent, focal, it) } ?: focal)
@@ -933,9 +974,7 @@ class PhotoViewerActivity : ScreenActivity() {
             val text = String.format(java.util.Locale.US, "%.5f, %.5f", lat, lon)
             addInfoRow(getString(R.string.info_location), text, R.drawable.ic_place) { openMap(lat, lon, photo.filename) }
         }
-        infoImage?.let(::fitInfoPanel)
-        // Grown by the rows read later: kept at the same place in its travel.
-        binding.infoPanel.post { infoImage?.let { setInfoProgress(it, infoProgress) } }
+        refitInfo()
     }
 
     private fun addInfoRow(label: String, value: String, icon: Int? = null, onClick: (() -> Unit)? = null) {
@@ -964,11 +1003,11 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun fitInfoPanel(image: ZoomImageView) {
         val room = binding.root.height - miniBottom(image) - dp(12)
         binding.infoPanel.layoutParams = binding.infoPanel.layoutParams.apply {
-            binding.infoRows.measure(
+            binding.infoContent.measure(
                 View.MeasureSpec.makeMeasureSpec(binding.root.width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             )
-            height = if (binding.infoRows.measuredHeight > room) room.toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
+            height = if (binding.infoContent.measuredHeight > room) room.toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
         }
     }
 
@@ -1057,11 +1096,51 @@ class PhotoViewerActivity : ScreenActivity() {
     // region Selection
 
     private fun startSelection(photo: CameraPhotos.Photo) {
+        beginSelecting()
+        toggle(photo)
+    }
+
+    private fun beginSelecting() {
         selecting = true
         leaveSelection.isEnabled = true
         showFilters()
         binding.root.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-        toggle(photo)
+    }
+
+    /** Ticks and day buttons redrawn, and the bar's count. */
+    private fun refreshSelection() {
+        tiles.notifyItemRangeChanged(0, tiles.itemCount, SELECTION)
+        updateSelectionBar()
+    }
+
+    /** Every picture shown under the filter, or none when all of them already are. */
+    private fun toggleAll() {
+        if (downloadingSelection) return
+        val keys = photos.map { it.key }
+        if (keys.isNotEmpty() && selected.containsAll(keys)) {
+            endSelection()
+            return
+        }
+        selected.addAll(keys)
+        refreshSelection()
+    }
+
+    /** A day's pictures, from its header: all selected, or all let go when they already were. */
+    private fun toggleDay(day: Long) {
+        if (downloadingSelection) return
+        val keys = tiles.photosOf(day).map { it.key }
+        if (keys.isEmpty()) return
+        if (selecting && selected.containsAll(keys)) {
+            selected.removeAll(keys.toSet())
+            if (selected.isEmpty()) {
+                endSelection()
+                return
+            }
+        } else {
+            if (!selecting) beginSelecting()
+            selected.addAll(keys)
+        }
+        refreshSelection()
     }
 
     private fun toggle(photo: CameraPhotos.Photo) {
@@ -1070,8 +1149,7 @@ class PhotoViewerActivity : ScreenActivity() {
             endSelection()
             return
         }
-        tiles.notifyItemRangeChanged(0, tiles.itemCount, SELECTION)
-        updateSelectionBar()
+        refreshSelection()
     }
 
     /** Begins a drag selection from the tile at [position], selecting or deselecting as it did. */
@@ -1096,8 +1174,7 @@ class PhotoViewerActivity : ScreenActivity() {
         val range = (minOf(dragAnchor, position)..maxOf(dragAnchor, position)).mapNotNull { tiles.photoAt(it)?.key }
         selected.clear()
         selected.addAll(if (dragSelects) dragBase + range else dragBase - range.toSet())
-        tiles.notifyItemRangeChanged(0, tiles.itemCount, SELECTION)
-        updateSelectionBar()
+        refreshSelection()
     }
 
     private fun endSelection() {
@@ -1116,8 +1193,11 @@ class PhotoViewerActivity : ScreenActivity() {
         val busy = downloadingSelection
         val importing = CameraPhotos.importing
         val moving = CameraPhotos.progress
+        val chosen = selectedPhotos()
         binding.selectionCount.text = when {
-            !busy -> getString(R.string.photos_selected, selected.size)
+            !busy -> chosen.sumOf { it.size.coerceAtLeast(0L) }.takeIf { it > 0 }
+                ?.let { getString(R.string.photos_selected_size, selected.size, CameraTransfer.formatBytes(it)) }
+                ?: getString(R.string.photos_selected, selected.size)
             importing != null && moving != null && moving.fileCount == importing.second ->
                 getString(R.string.photos_selection_downloading_detail, importing.first + 1, importing.second, CameraTransfer.describe(moving))
             importing != null -> getString(R.string.photos_selection_downloading, importing.first + 1, importing.second)
@@ -1125,7 +1205,9 @@ class PhotoViewerActivity : ScreenActivity() {
             else -> getString(R.string.photos_selection_downloading, 1, selectionTotal)
         }
         binding.selectionClose.contentDescription = getString(if (busy) R.string.photos_selection_stop else R.string.photos_selection_close)
-        val chosen = selectedPhotos()
+        binding.selectionAll.visibility = if (busy) View.GONE else View.VISIBLE
+        val everything = photos.isNotEmpty() && selected.containsAll(photos.map { it.key })
+        binding.selectionAll.setText(if (everything) R.string.photos_deselect_all else R.string.photos_select_all)
         binding.selectionDownload.isEnabled = !busy && CameraPhotos.reachable && chosen.any { it.uri == null }
         binding.selectionShare.isEnabled = !busy && chosen.any { it.uri != null || CameraPhotos.reachable }
         binding.selectionDelete.isEnabled = !busy && chosen.isNotEmpty()
@@ -1139,8 +1221,8 @@ class PhotoViewerActivity : ScreenActivity() {
      * one after the other, carried on over a dropped link, stopped by the
      * cross or the camera button. [then] once all are down, not when stopped.
      */
-    private fun downloadSelection(then: (() -> Unit)? = null) {
-        val wanted = selectedPhotos().filter { it.uri == null }
+    private fun downloadSelection(skipRaw: Boolean = false, then: (() -> Unit)? = null) {
+        val wanted = selectedPhotos().filter { it.uri == null && !(skipRaw && it.isRaw) }
         if (wanted.isEmpty()) {
             then?.invoke()
             return
@@ -1163,18 +1245,130 @@ class PhotoViewerActivity : ScreenActivity() {
      * The selected pictures to another app. Those still only on the camera
      * come down first while it is reachable; otherwise they are left out.
      */
-    private fun shareSelection() {
+    private fun shareSelection(jpegOnly: Boolean = false) {
         val keys = selected.toList()
         val share = {
             // Read again: the ones just brought down have their files only now.
-            val chosen = CameraPhotos.photos(this).filter { it.key in keys }
-            val uris = chosen.mapNotNull { it.uri }
-            if (uris.size < chosen.size) {
-                Snackbar.make(binding.root, getString(R.string.photos_share_skipped, chosen.size - uris.size), Snackbar.LENGTH_LONG).show()
+            val chosen = CameraPhotos.photos(this).filter { it.key in keys && !(jpegOnly && it.isRaw) }
+            val ready = chosen.filter { it.uri != null }
+            if (ready.size < chosen.size) {
+                Snackbar.make(binding.root, getString(R.string.photos_share_skipped, chosen.size - ready.size), Snackbar.LENGTH_LONG).show()
             }
-            if (uris.isNotEmpty()) share(uris, chosen.filter { it.uri != null })
+            if (ready.isNotEmpty()) shareChoosing(ready)
         }
-        if (CameraPhotos.reachable) downloadSelection(share) else share()
+        if (CameraPhotos.reachable) downloadSelection(skipRaw = jpegOnly, then = share) else share()
+    }
+
+    /**
+     * Before the selected pictures come down: with RAFs among them, a hundred
+     * and more megabytes each, beside JPEGs or many on their own, the choice
+     * to leave them on the camera. [go] with whether to.
+     */
+    private fun confirmTransfer(share: Boolean, go: (jpegOnly: Boolean) -> Unit) {
+        val chosen = selectedPhotos()
+        val remote = chosen.filter { it.uri == null }.takeIf { !share || CameraPhotos.reachable }.orEmpty()
+        val jpegs = remote.filter { !it.isRaw && !it.isVideo }
+        val raws = remote.filter { it.isRaw }
+        val rawBytes = raws.sumOf { it.size.coerceAtLeast(0L) }
+        if (raws.isEmpty() || jpegs.isEmpty() && rawBytes < RAW_ASK_BYTES) {
+            go(false)
+            return
+        }
+        val jpegBytes = jpegs.sumOf { it.size.coerceAtLeast(0L) }
+        val message = if (jpegs.isNotEmpty()) {
+            getString(R.string.photos_choice_breakdown, jpegs.size, CameraTransfer.formatBytes(jpegBytes), raws.size, CameraTransfer.formatBytes(rawBytes))
+        } else {
+            getString(R.string.photos_choice_raf_only, raws.size, CameraTransfer.formatBytes(rawBytes))
+        }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(if (share) R.string.photos_share_choice_title else R.string.photos_download_choice_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.photos_choice_all) { _, _ -> go(false) }
+            .setNegativeButton(R.string.photos_cancel, null)
+        // Leaving the RAFs behind leaves something only when there is a JPEG to take.
+        if (chosen.any { !it.isRaw && !it.isVideo }) dialog.setNeutralButton(R.string.photos_choice_jpeg_only) { _, _ -> go(true) }
+        dialog.show()
+    }
+
+    /**
+     * Pictures on the phone to another app: with a JPEG among them, as they
+     * are or as lighter copies for chat apps, framed or not; films and raws
+     * go as they are.
+     */
+    private fun shareChoosing(chosen: List<CameraPhotos.Photo>) {
+        val ready = chosen.filter { it.uri != null }
+        if (ready.isEmpty()) return
+        if (ready.none { !it.isRaw && !it.isVideo }) {
+            share(ready.mapNotNull { it.uri }, ready)
+            return
+        }
+        val modes = listOf(
+            ShareExport.Mode.ORIGINAL to choice(R.string.share_mode_original, R.string.share_mode_original_detail),
+            ShareExport.Mode.HD to choice(R.string.share_mode_hd, R.string.share_mode_hd_detail),
+            ShareExport.Mode.FRAME to choice(R.string.share_mode_frame, R.string.share_mode_frame_detail),
+        )
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.share_mode_title)
+            .setItems(modes.map { it.second }.toTypedArray()) { _, which ->
+                when (val mode = modes[which].first) {
+                    ShareExport.Mode.ORIGINAL -> share(ready.mapNotNull { it.uri }, ready)
+                    else -> exportAndShare(ready, mode)
+                }
+            }
+            .setNegativeButton(R.string.photos_cancel, null)
+            .show()
+    }
+
+    /** A choice's name over a line saying what it is for, smaller and dimmer. */
+    private fun choice(title: Int, detail: Int): CharSequence = android.text.SpannableStringBuilder(getString(title)).apply {
+        append("\n")
+        val start = length
+        append(getString(detail))
+        setSpan(android.text.style.RelativeSizeSpan(0.82f), start, length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        setSpan(android.text.style.ForegroundColorSpan(CHOICE_DETAIL), start, length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    /**
+     * Each JPEG's lighter copy made off the main thread, then all shared at
+     * once; a copy that cannot be made goes as its original.
+     */
+    private fun exportAndShare(chosen: List<CameraPhotos.Photo>, mode: ShareExport.Mode) {
+        val jpegs = chosen.count { !it.isRaw && !it.isVideo }
+        val waiting = snack(getString(R.string.share_preparing, jpegs), Snackbar.LENGTH_INDEFINITE).also { it.show() }
+        val app = applicationContext
+        runCatching {
+            exporter.execute {
+                var made = 0
+                val uris = chosen.mapNotNull { photo ->
+                    val uri = photo.uri ?: return@mapNotNull null
+                    if (photo.isRaw || photo.isVideo) return@mapNotNull uri
+                    val file = runCatching {
+                        val text = if (mode == ShareExport.Mode.FRAME) frameText(app, uri) else null
+                        ShareExport.export(app, uri, photo.filename, mode, text)
+                    }.onFailure { android.util.Log.w(Prefs.TAG, "No copy to share of ${photo.filename}", it) }.getOrNull()
+                    file?.let { made++; ShareExport.uriFor(app, it) } ?: uri
+                }
+                main.post {
+                    waiting.dismiss()
+                    if (isDestroyed) return@post
+                    if (made == 0) {
+                        snack(getString(R.string.share_failed)).show()
+                        return@post
+                    }
+                    share(uris, chosen)
+                }
+            }
+        }
+    }
+
+    private fun frameText(context: android.content.Context, uri: Uri): ShareExport.FrameText {
+        val details = runCatching { PhotoDetails.read(context, uri) }.getOrNull()
+        return ShareExport.FrameText(
+            camera = details?.camera,
+            lens = details?.lens,
+            caption = details?.let { ShareExport.formatCaption(it.focalMm, it.fNumber, it.exposureSeconds, it.iso) },
+            film = details?.filmSimulation,
+        )
     }
 
     private fun share(uris: List<Uri>, shared: List<CameraPhotos.Photo>) {
@@ -1355,6 +1549,8 @@ class PhotoViewerActivity : ScreenActivity() {
             Page(LayoutInflater.from(parent.context).inflate(R.layout.item_photo, parent, false))
 
         override fun onBindViewHolder(holder: Page, position: Int) = holder.bind(photos[position])
+
+        override fun onViewRecycled(holder: Page) = holder.recycled()
     }
 
     private inner class Page(view: View) : RecyclerView.ViewHolder(view) {
@@ -1368,6 +1564,11 @@ class PhotoViewerActivity : ScreenActivity() {
         private var full = false
         /** The preview was asked for; a refresh need not ask again. */
         private var requested = false
+        /** The original behind a large local JPEG shown scaled down, read piece by piece when zoomed in. */
+        private var region: RegionSource? = null
+        /** Bumped by every new request and release: a piece read for an older one is dropped. */
+        @Volatile private var regionToken = 0
+        private var detailSample = 0
 
         val boundKey: String? get() = key
 
@@ -1383,6 +1584,62 @@ class PhotoViewerActivity : ScreenActivity() {
             }
             image.onVerticalDrag = { dy -> dragPicture(image, photos.firstOrNull { it.key == key }, dy) }
             image.onVerticalRelease = { dy, velocity, cancelled -> releasePicture(image, dy, velocity, cancelled) }
+            image.onViewportChanged = { visible, _, viewW, viewH -> requestDetail(visible, viewW, viewH) }
+        }
+
+        /** Taken out of the pager: bound again, even to the same picture, it is read anew. */
+        fun recycled() {
+            releaseRegion()
+            key = null
+        }
+
+        fun releaseRegion() {
+            regionToken++
+            region?.close()
+            region = null
+            detailSample = 0
+            image.setDetailRegion(null, null)
+        }
+
+        /** A local JPEG much larger than its bitmap: zoomed in, the original's own pixels are read over it. */
+        private fun useRegion(photo: CameraPhotos.Photo, uri: Uri, decoded: Decoded) {
+            releaseRegion()
+            if (photo.isRaw || photo.isVideo) return
+            val (fullW, _) = RegionMath.uprightSize(decoded.rawW, decoded.rawH, decoded.orientation)
+            if (fullW <= decoded.bitmap.width * REGION_WORTH) return
+            region = RegionSource(uri, decoded.rawW, decoded.rawH, decoded.orientation, decoded.bitmap.width, decoded.bitmap.height)
+            image.fullWidth = fullW
+        }
+
+        /**
+         * The part zoomed into, read from the original as finely as the screen
+         * shows it, on the [decoder]; dropped if the picture has moved on meanwhile.
+         */
+        private fun requestDetail(visible: RectF, viewW: Int, viewH: Int) {
+            val source = region ?: return
+            val forKey = key ?: return
+            val plan = RegionMath.plan(
+                RegionMath.Box(visible.left, visible.top, visible.right, visible.bottom),
+                source.baseW, source.baseH, source.rawW, source.rawH, source.orientation, viewW, viewH,
+            ) ?: return
+            // Already over it, as sharp: nothing to read.
+            if (plan.sample == detailSample && image.detailRect?.contains(visible) == true) return
+            val token = ++regionToken
+            val resolver = contentResolver
+            runCatching {
+                decoder.execute {
+                    if (token != regionToken) return@execute
+                    val piece = runCatching { source.decode(resolver, plan.raw, plan.sample) }
+                        .onFailure { android.util.Log.w(Prefs.TAG, "Could not read a region of $forKey", it) }.getOrNull()
+                        ?: return@execute
+                    val upright = lifted(Upright.apply(piece, source.orientation))
+                    main.post {
+                        if (key != forKey || token != regionToken || region !== source) return@post
+                        detailSample = plan.sample
+                        image.setDetailRegion(upright, RectF(plan.inBase.left, plan.inBase.top, plan.inBase.right, plan.inBase.bottom))
+                    }
+                }
+            }
         }
 
         /** The badge and the download button kept above the action bar, or the navigation bar without it. */
@@ -1400,6 +1657,7 @@ class PhotoViewerActivity : ScreenActivity() {
                 showFullDownload()
                 return
             }
+            releaseRegion()
             if (key != photo.key) image.setImageDrawable(null)
             key = photo.key
             full = false
@@ -1418,7 +1676,7 @@ class PhotoViewerActivity : ScreenActivity() {
             }
             val uri = photo.uri
             if (uri != null) {
-                show(photo.key, uri)
+                show(photo, uri)
                 return
             }
             bindRemote(photo)
@@ -1535,18 +1793,20 @@ class PhotoViewerActivity : ScreenActivity() {
             }
         }
 
-        private fun show(forKey: String, uri: Uri) {
+        private fun show(photo: CameraPhotos.Photo, uri: Uri) {
+            val forKey = photo.key
             runCatching {
                 decoder.execute {
-                    val bitmap = decode(uri, MAX_SIDE)
+                    val decoded = decodeFull(uri, MAX_SIDE)
                     image.post {
                         if (key != forKey) return@post
                         progress.visibility = View.GONE
-                        if (bitmap != null) {
+                        if (decoded != null) {
                             full = true
                             onCamera.visibility = View.GONE
                             fullDownload.visibility = View.GONE
-                            image.setImageBitmap(lifted(bitmap))
+                            image.setImageBitmap(lifted(decoded.bitmap))
+                            useRegion(photo, uri, decoded)
                         } else {
                             note.visibility = View.VISIBLE
                             note.setText(R.string.photos_download_failed)
@@ -1580,6 +1840,10 @@ class PhotoViewerActivity : ScreenActivity() {
      */
     private inner class Tiles : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         private var rows: List<Any> = emptyList()
+        /** Each day's pictures, by the start of the day. */
+        private var days: Map<Long, List<CameraPhotos.Photo>> = emptyMap()
+
+        fun photosOf(day: Long): List<CameraPhotos.Photo> = days[day].orEmpty()
 
         fun build(photos: List<CameraPhotos.Photo>, syncs: List<CameraPhotos.Sync>) {
             val list = mutableListOf<Any>()
@@ -1600,6 +1864,7 @@ class PhotoViewerActivity : ScreenActivity() {
                 list.add(photo)
             }
             rows = list
+            days = photos.groupBy { startOfDay(it.taken) }
             notifyDataSetChanged()
         }
 
@@ -1623,7 +1888,7 @@ class PhotoViewerActivity : ScreenActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
             return when (viewType) {
-                DAY -> object : RecyclerView.ViewHolder(inflater.inflate(R.layout.item_day, parent, false)) {}
+                DAY -> DayHeader(inflater.inflate(R.layout.item_day, parent, false))
                 SYNC -> object : RecyclerView.ViewHolder(SyncLineView(parent.context)) {}
                 else -> Tile(inflater.inflate(R.layout.item_tile, parent, false))
             }
@@ -1633,6 +1898,8 @@ class PhotoViewerActivity : ScreenActivity() {
             val row = rows[position]
             if (payloads.contains(SELECTION) && holder is Tile && row is CameraPhotos.Photo) {
                 holder.showSelection(row)
+            } else if (payloads.contains(SELECTION) && holder is DayHeader && row is Long) {
+                holder.showSelection(row)
             } else {
                 onBindViewHolder(holder, position)
             }
@@ -1640,10 +1907,30 @@ class PhotoViewerActivity : ScreenActivity() {
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             when (val row = rows[position]) {
-                is Long -> (holder.itemView as TextView).text = dayLabel(row)
+                is Long -> (holder as DayHeader).bind(row)
                 is SyncMark -> (holder.itemView as SyncLineView).show(syncLabel(row.sync.at), row.age)
                 is CameraPhotos.Photo -> (holder as Tile).bind(row)
             }
+        }
+    }
+
+    /** A day's date, and a button selecting all of that day or letting it go. */
+    private inner class DayHeader(view: View) : RecyclerView.ViewHolder(view) {
+        private val label: TextView = view.findViewById(R.id.day)
+        private val select: TextView = view.findViewById(R.id.daySelect)
+
+        fun bind(day: Long) {
+            label.text = dayLabel(day)
+            select.setOnClickListener { toggleDay(day) }
+            showSelection(day)
+        }
+
+        fun showSelection(day: Long) {
+            val keys = tiles.photosOf(day).map { it.key }
+            val all = selecting && keys.isNotEmpty() && selected.containsAll(keys)
+            select.setText(if (all) R.string.photos_day_deselect else R.string.photos_day_select)
+            select.isEnabled = !downloadingSelection
+            select.alpha = if (downloadingSelection) DISABLED_ALPHA else 1f
         }
     }
 
@@ -1762,7 +2049,12 @@ class PhotoViewerActivity : ScreenActivity() {
      * Large enough to zoom into, small enough to draw: a 40 MP original would
      * take 160 MB, past what a canvas accepts.
      */
-    private fun decode(uri: Uri, longest: Int): Bitmap? = runCatching {
+    private fun decode(uri: Uri, longest: Int): Bitmap? = decodeFull(uri, longest)?.bitmap
+
+    /** A picture set upright, and the file's own size and EXIF orientation it was read from. */
+    private class Decoded(val bitmap: Bitmap, val rawW: Int, val rawH: Int, val orientation: Int)
+
+    private fun decodeFull(uri: Uri, longest: Int): Decoded? = runCatching {
         // A RAF shows the JPEG inside it: the decoder reads no raw, and the raw is a hundred megabytes.
         val raf = CameraPhotos.rafJpeg(this, uri)
         val open = { raf?.inputStream() ?: contentResolver.openInputStream(uri) }
@@ -1771,8 +2063,10 @@ class PhotoViewerActivity : ScreenActivity() {
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > longest) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = open()?.use { BitmapFactory.decodeStream(it, null, options) }
-        bitmap?.let { rotate(open, it) }
+        val bitmap = open()?.use { BitmapFactory.decodeStream(it, null, options) } ?: return@runCatching null
+        // The camera stores the orientation in EXIF; the pixels are always as the sensor lay.
+        val orientation = Upright.orientation(open)
+        Decoded(Upright.apply(bitmap, orientation), bounds.outWidth, bounds.outHeight, orientation)
     }.getOrNull()
 
     /**
@@ -1790,21 +2084,77 @@ class PhotoViewerActivity : ScreenActivity() {
         return bitmap
     }
 
-    /** The camera stores the orientation in EXIF; the pixels are always landscape. */
-    private fun rotate(open: () -> java.io.InputStream?, bitmap: Bitmap): Bitmap {
-        val degrees = open()?.use {
-            when (android.media.ExifInterface(it).getAttributeInt(
-                android.media.ExifInterface.TAG_ORIENTATION, 1,
-            )) {
-                6 -> 90f
-                3 -> 180f
-                8 -> 270f
-                else -> 0f
+    /**
+     * The original of a large JPEG, opened once for the page showing it and
+     * read a piece at a time on the decoder; closed when the page lets it go,
+     * though only once a piece being read is done.
+     */
+    private class RegionSource(
+        val uri: Uri,
+        val rawW: Int,
+        val rawH: Int,
+        val orientation: Int,
+        val baseW: Int,
+        val baseH: Int,
+    ) {
+        private val lock = Any()
+        private var decoder: BitmapRegionDecoder? = null
+        private var descriptor: android.os.ParcelFileDescriptor? = null
+        private var readers = 0
+        private var closed = false
+
+        fun decode(resolver: android.content.ContentResolver, raw: RegionMath.IntBox, sample: Int): Bitmap? {
+            synchronized(lock) {
+                if (closed) return null
+                readers++
             }
-        } ?: 0f
-        if (degrees == 0f) return bitmap
-        val matrix = android.graphics.Matrix().apply { postRotate(degrees) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            try {
+                val opened = synchronized(lock) { decoder } ?: open(resolver) ?: return null
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                return opened.decodeRegion(android.graphics.Rect(raw.left, raw.top, raw.right, raw.bottom), options)
+            } finally {
+                synchronized(lock) {
+                    readers--
+                    if (closed && readers == 0) release()
+                }
+            }
+        }
+
+        fun close() = synchronized(lock) {
+            closed = true
+            if (readers == 0) release()
+        }
+
+        /** Opened outside the lock: indexing a 50 MB JPEG is not for the main thread to wait on. */
+        private fun open(resolver: android.content.ContentResolver): BitmapRegionDecoder? {
+            val file = resolver.openFileDescriptor(uri, "r") ?: return null
+            val opened = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BitmapRegionDecoder.newInstance(file)
+                } else {
+                    java.io.FileInputStream(file.fileDescriptor).let {
+                        @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(it, false)
+                    }
+                }
+            }.getOrNull()
+            synchronized(lock) {
+                if (opened == null || decoder != null || closed) {
+                    opened?.recycle()
+                    file.close()
+                    return decoder
+                }
+                decoder = opened
+                descriptor = file
+                return opened
+            }
+        }
+
+        private fun release() {
+            decoder?.recycle()
+            decoder = null
+            runCatching { descriptor?.close() }
+            descriptor = null
+        }
     }
 
     companion object {
@@ -1817,6 +2167,13 @@ class PhotoViewerActivity : ScreenActivity() {
         const val EXTRA_SYNC = "sync"
 
         private const val MAX_SIDE = 4096
+        /** An original this much wider than its bitmap is worth reading piece by piece when zoomed in. */
+        private const val REGION_WORTH = 1.25f
+        /** The histogram's copy of the picture, long side. */
+        private const val HISTOGRAM_SIDE = 400
+        /** RAFs to bring down past this are asked about even without JPEGs beside them. */
+        private const val RAW_ASK_BYTES = 100_000_000L
+        private val CHOICE_DETAIL = android.graphics.Color.rgb(0x9E, 0x9E, 0x9E)
         /** How much brighter than plain white a photo may be lit. */
         private const val LIFT = 1.8f
         private const val LINK_CHECK_MS = 3_000L

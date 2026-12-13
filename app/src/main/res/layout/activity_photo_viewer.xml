@@ -254,9 +254,22 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:maxLines="2"
             android:paddingHorizontal="8dp"
             android:textColor="#FFFFFFFF"
-            android:textSize="16sp" />
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/selectionAll"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:minHeight="40dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/photos_select_all"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp" />
 
         <ImageButton
             android:id="@+id/selectionDownload"
@@ -428,13 +441,29 @@
             android:focusable="true">
 
             <LinearLayout
-                android:id="@+id/infoRows"
+                android:id="@+id/infoContent"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:paddingHorizontal="20dp"
-                android:paddingTop="20dp"
-                android:paddingBottom="12dp" />
+                android:paddingTop="20dp">
+
+                <!-- The levels of the picture shown, once worked out. -->
+                <pl.mwgo.ffsync.HistogramView
+                    android:id="@+id/infoHistogram"
+                    android:layout_width="match_parent"
+                    android:layout_height="76dp"
+                    android:layout_marginBottom="12dp"
+                    android:contentDescription="@string/info_histogram"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/infoRows"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingBottom="12dp" />
+            </LinearLayout>
         </androidx.core.widget.NestedScrollView>
     </FrameLayout>
 </FrameLayout>

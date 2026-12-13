@@ -442,8 +442,8 @@ class PhotoEditorActivity : ScreenActivity() {
         private const val QUALITY = 95
         private const val TURN_MS = 300L
         private val ACCENT = Color.rgb(0xFF, 0xC1, 0x07)
-        /** What the copy keeps of the original's EXIF: when, with what, and where. */
-        private val EXIF_TAGS = listOf(
+        /** What the copy keeps of the original's EXIF: when, with what, and where; a shared copy keeps the same. */
+        internal val EXIF_TAGS = listOf(
             ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED,
             ExifInterface.TAG_OFFSET_TIME, ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
             ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_LENS_MAKE, ExifInterface.TAG_LENS_MODEL, ExifInterface.TAG_LENS_SPECIFICATION,

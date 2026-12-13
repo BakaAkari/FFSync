@@ -197,5 +197,17 @@ internal object CameraTransfer {
     /** In decimal megabytes, as file sizes and speeds are commonly given. */
     fun megabytes(bytes: Double): String = String.format(Locale.ROOT, "%.1f MB", bytes / 1_000_000)
 
+    /**
+     * A selection's size: "182.4 MB", or "1.42 GB" from where megabytes
+     * would round to a thousand. Decimal, as [megabytes].
+     */
+    fun formatBytes(bytes: Long): String {
+        val size = bytes.coerceAtLeast(0)
+        return if (size >= GIGABYTE_FROM) String.format(Locale.ROOT, "%.2f GB", size / 1_000_000_000.0) else megabytes(size.toDouble())
+    }
+
+    /** 999.95 MB and up would show as "1000.0 MB". */
+    private const val GIGABYTE_FROM = 999_950_000L
+
     // endregion
 }
