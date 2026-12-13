@@ -1,31 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The camera's control hub, as cards: its link, download and browse, the
-    shutter, and the film suggestions.
-    The cards are shared with the landscape layout.
+    The flagship home, Obsidian Studio: a slim header, the camera, the gallery
+    and the shutter dial in the scrolling middle, and a dock of the three
+    tools below. Every control leads somewhere no other one on screen does.
+    The modules are shared with the landscape layout; insets come from the code.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/studio_bg"
     android:orientation="vertical">
 
-    <com.google.android.material.appbar.AppBarLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:fitsSystemWindows="true"
-        app:liftOnScroll="true"
-        app:liftOnScrollTargetViewId="@id/scroll">
-
-        <com.google.android.material.appbar.MaterialToolbar
-            android:id="@+id/toolbar"
-            android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize"
-            app:titleTextAppearance="?attr/textAppearanceTitleLarge"
-            tools:title="GFX100S II" />
-    </com.google.android.material.appbar.AppBarLayout>
+    <include
+        android:id="@+id/header"
+        layout="@layout/studio_header" />
 
     <androidx.core.widget.NestedScrollView
         android:id="@+id/scroll"
@@ -35,57 +24,45 @@
         android:clipToPadding="false">
 
         <LinearLayout
-            android:id="@+id/content"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
             android:orientation="vertical"
             android:paddingHorizontal="16dp"
-            android:paddingTop="8dp"
+            android:paddingTop="4dp"
             android:paddingBottom="16dp">
 
             <include
-                android:id="@+id/status"
-                layout="@layout/shutter_card_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
+                android:id="@+id/hero"
+                layout="@layout/studio_hero" />
 
             <include
-                android:id="@+id/actions"
-                layout="@layout/shutter_card_actions"
+                android:id="@+id/browseCard"
+                layout="@layout/studio_gallery"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp" />
+                android:layout_marginTop="14dp" />
 
             <include
                 android:id="@+id/deck"
-                layout="@layout/shutter_card_deck"
+                layout="@layout/studio_deck"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp" />
-
-            <include
-                android:id="@+id/film"
-                layout="@layout/shutter_card_film"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp" />
+                android:layout_marginTop="14dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/xappButton"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="@string/shutter_open_xapp" />
-
-            <TextView
-                android:id="@+id/shutterVersion"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:textAppearance="?attr/textAppearanceBodySmall"
-                android:textColor="?android:attr/textColorSecondary" />
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="6dp"
+                android:text="@string/shutter_open_xapp"
+                android:textColor="@color/studio_text_muted"
+                android:visibility="gone" />
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
+
+    <include
+        android:id="@+id/bottomDock"
+        layout="@layout/studio_dock" />
 </LinearLayout>

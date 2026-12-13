@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Module A: the camera itself, rim-lit on the right, with its live status on
+    the left and its telemetry pills along the bottom. The Wi-Fi offer sits
+    under the picture, only while the camera's Wi-Fi is in range unreached.
+-->
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    style="@style/StudioCard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    app:cardBackgroundColor="@color/studio_surface_hero"
+    app:cardCornerRadius="22dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="188dp">
+
+            <ImageView
+                android:id="@+id/heroCameraImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop"
+                android:src="@drawable/art_gfx_hero" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_studio_hero_scrim" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:weightSum="1">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="0.62"
+                    android:orientation="vertical"
+                    android:paddingStart="18dp"
+                    android:paddingTop="18dp">
+
+                    <TextView
+                        android:id="@+id/heroSpecLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:letterSpacing="0.12"
+                        android:maxLines="1"
+                        android:textAllCaps="true"
+                        android:textColor="@color/studio_emerald"
+                        android:textSize="10sp"
+                        tools:text="@string/hero_spec_gfx" />
+
+                    <TextView
+                        android:id="@+id/stateText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:textColor="@color/studio_text_primary"
+                        android:textSize="16sp"
+                        android:textStyle="bold"
+                        tools:text="@string/status_bluetooth" />
+
+                    <TextView
+                        android:id="@+id/statusDetail"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:textColor="@color/studio_text_secondary"
+                        android:textSize="12sp"
+                        tools:text="@string/studio_detail_ready" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:clipToPadding="false"
+                android:paddingHorizontal="18dp"
+                android:paddingBottom="14dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/chipGeo"
+                        style="@style/StudioChip"
+                        android:text="@string/chip_studio_geo" />
+
+                    <TextView
+                        android:id="@+id/chipRaw"
+                        style="@style/StudioChip"
+                        tools:text="@string/chip_studio_raw" />
+
+                    <TextView
+                        android:id="@+id/chipProtect"
+                        style="@style/StudioChip"
+                        tools:text="@string/chip_studio_protect" />
+                </LinearLayout>
+            </HorizontalScrollView>
+        </FrameLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/cameraWifiButton"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginBottom="12dp"
+            android:text="@string/camera_wifi_connect"
+            android:visibility="gone"
+            app:icon="@drawable/ic_wifi"
+            app:iconGravity="textStart" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

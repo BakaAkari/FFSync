@@ -13,6 +13,77 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
+    <!--
+        The flagship home: always the dark studio, in light mode too, so the
+        rendered camera and dial sit on the black they were lit for.
+    -->
+    <style name="Theme.FFSync.Studio" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/studio_emerald</item>
+        <item name="colorOnPrimary">@color/studio_bg</item>
+        <item name="colorPrimaryContainer">@color/studio_emerald_dim</item>
+        <item name="colorOnPrimaryContainer">@color/studio_emerald</item>
+        <item name="colorSecondaryContainer">@color/studio_emerald_dim</item>
+        <item name="colorOnSecondaryContainer">@color/studio_emerald</item>
+        <item name="colorSurface">@color/studio_surface</item>
+        <item name="colorOnSurface">@color/studio_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/studio_text_secondary</item>
+        <item name="colorOutline">@color/studio_border</item>
+        <item name="android:colorBackground">@color/studio_bg</item>
+        <item name="android:windowBackground">@color/studio_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <!-- A studio card: gunmetal behind a hairline. -->
+    <style name="StudioCard" parent="Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">@color/studio_surface</item>
+        <item name="strokeColor">@color/studio_border</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="cardCornerRadius">20dp</item>
+    </style>
+
+    <!-- A compact monospace telemetry pill on the studio home. -->
+    <style name="StudioChip" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/bg_studio_pill</item>
+        <item name="android:paddingHorizontal">9dp</item>
+        <item name="android:paddingVertical">3dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:letterSpacing">0.06</item>
+        <item name="android:textColor">@color/studio_text_secondary</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+
+    <!-- One of the three tools in the home screen's bottom dock. -->
+    <style name="StudioDockItem" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">64dp</item>
+        <item name="android:background">?attr/selectableItemBackground</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:gravity">center</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingVertical">8dp</item>
+    </style>
+
+    <style name="StudioDockLabel" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/studio_text_primary</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+
     <!-- The film on black, edge to edge. -->
     <style name="Theme.FFSync.Player" parent="Theme.FFSync">
         <item name="android:windowBackground">@android:color/black</item>
@@ -25,41 +96,5 @@
         <item name="android:paddingBottom">8dp</item>
         <item name="android:textAppearance">?attr/textAppearanceLabelLarge</item>
         <item name="android:textColor">?attr/colorPrimary</item>
-    </style>
-
-    <!-- A compact status chip on the shutter screen, following the theme. -->
-    <style name="StatusChip" parent="">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginEnd">6dp</item>
-        <item name="android:background">@drawable/bg_chip</item>
-        <item name="android:backgroundTint">?attr/colorSecondaryContainer</item>
-        <item name="android:paddingHorizontal">10dp</item>
-        <item name="android:paddingVertical">4dp</item>
-        <item name="android:maxLines">1</item>
-        <item name="android:textAppearance">?attr/textAppearanceLabelMedium</item>
-        <item name="android:textColor">?attr/colorOnSecondaryContainer</item>
-    </style>
-
-    <!-- The same chip on the black gallery. -->
-    <style name="GalleryChip" parent="">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginEnd">6dp</item>
-        <item name="android:background">@drawable/bg_chip</item>
-        <item name="android:paddingHorizontal">10dp</item>
-        <item name="android:paddingVertical">4dp</item>
-        <item name="android:maxLines">1</item>
-        <item name="android:textColor">@color/gallery_subtext</item>
-        <item name="android:textSize">12sp</item>
-    </style>
-
-    <!-- A dark card on the black gallery. -->
-    <style name="GalleryCard" parent="Widget.Material3.CardView.Outlined">
-        <item name="cardBackgroundColor">@color/gallery_card_bg</item>
-        <item name="strokeColor">@color/gallery_card_stroke</item>
-        <item name="strokeWidth">1dp</item>
-        <item name="cardElevation">0dp</item>
-        <item name="cardCornerRadius">16dp</item>
     </style>
 </resources>

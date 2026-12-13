@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A recent photo's frame on the home screen; its outline clips the picture. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/studio_border_subtle" />
+    <corners android:radius="8dp" />
+</shape>

@@ -7,25 +7,25 @@
     <color name="brand_on_primary_container">#001B3E</color>
     <color name="brand_secondary_container">#DCE2F9</color>
     <color name="brand_on_secondary_container">#151B2C</color>
-    <!-- The shutter window: download green, browse blue, stop red, shutter dark. -->
-    <color name="camera_download">#2E7D32</color>
-    <color name="camera_browse">#1B6AC9</color>
-    <color name="camera_stop">#C62828</color>
-    <color name="camera_shutter">#202124</color>
-    <color name="camera_on_button">#FFFFFFFF</color>
-    <color name="camera_off">#9E9E9E</color>
     <!-- Live camera status dots: ready, busy, offline, error. -->
     <color name="status_ready">#22C55E</color>
     <color name="status_busy">#F59E0B</color>
     <color name="status_offline">#94A3B8</color>
     <color name="status_error">#EF4444</color>
-    <!-- Soft containers behind the shutter screen's download card. -->
-    <color name="camera_download_container">#DDF4E1</color>
-    <color name="camera_stop_container">#FCE4E2</color>
-    <color name="camera_off_container">#ECEEF2</color>
-    <!-- The gallery is always black: its empty dashboard is dark in either mode. -->
-    <color name="gallery_card_bg">#181B22</color>
-    <color name="gallery_card_stroke">#2A303C</color>
-    <color name="gallery_chip_bg">#232834</color>
-    <color name="gallery_subtext">#A6B0C3</color>
+    <!-- v0.4 Obsidian Studio: the home and the empty gallery are always this dark
+         instrument look; the night values repeat these unchanged. -->
+    <color name="studio_bg">#0B0C0E</color>
+    <color name="studio_surface">#13161C</color>
+    <color name="studio_surface_hero">#0E1015</color>
+    <color name="studio_surface_dock">#101319</color>
+    <color name="studio_border">#232833</color>
+    <color name="studio_border_subtle">#1B1F29</color>
+    <color name="studio_text_primary">#F4F6FA</color>
+    <color name="studio_text_secondary">#8E98AB</color>
+    <color name="studio_text_muted">#5C6577</color>
+    <color name="studio_emerald">#00C48C</color>
+    <color name="studio_emerald_dim">#1F00C48C</color>
+    <color name="studio_crimson">#D93829</color>
+    <color name="studio_crimson_dim">#26D93829</color>
+    <color name="studio_amber">#F59E0B</color>
 </resources>

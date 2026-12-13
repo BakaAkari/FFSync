@@ -409,8 +409,13 @@ class PhotoViewerActivity : ScreenActivity() {
             }
         }
         binding.emptyScroll.visibility = if (photos.isEmpty()) View.VISIBLE else View.GONE
+        val prefs = Prefs(this)
         binding.emptyText.text = note ?: getString(
-            if (Prefs(this).cameraAddress.isEmpty()) R.string.photos_empty_hint_unchosen else R.string.photos_empty_hint,
+            when {
+                prefs.cameraAddress.isEmpty() -> R.string.photos_empty_hint_unchosen
+                nextEmptyAction(prefs) == null -> R.string.empty_hint_camera_off
+                else -> R.string.photos_empty_hint
+            },
         )
         binding.stateText.visibility = if (note != null && photos.isNotEmpty()) View.VISIBLE else View.GONE
         binding.stateText.text = note
@@ -524,55 +529,66 @@ class PhotoViewerActivity : ScreenActivity() {
         refresh()
     }
 
-    /** What the dashboard's main button does now, from pairing to stopping a transfer. */
+    /**
+     * The empty card's one button, from pairing to stopping a transfer; none
+     * while the camera is merely switched off, as nothing here can help that.
+     */
     private enum class EmptyAction(@param:androidx.annotation.StringRes val label: Int, @param:androidx.annotation.DrawableRes val icon: Int) {
         PAIR(R.string.empty_action_pair, R.drawable.ic_settings),
         ENABLE(R.string.empty_action_enable, R.drawable.ic_stat_camera),
         STOP(R.string.empty_action_stop, R.drawable.ic_stop),
         IMPORT(R.string.empty_action_import, R.drawable.ic_download),
         WIFI(R.string.empty_action_wifi, R.drawable.ic_wifi),
-        CHECK(R.string.empty_action_check, R.drawable.ic_settings),
     }
 
-    private var emptyAction = EmptyAction.CHECK
+    private var emptyAction: EmptyAction? = null
 
     /** The header's title and count, and the dashboard shown while there is nothing to show. */
     private fun updateDashboard() {
         val prefs = Prefs(this)
         val name = prefs.cameraName.ifEmpty { getString(R.string.app_name) }
         val status = CameraStatus.current(this, prefs)
-        binding.gridTitle.text = name
+        binding.gridTitle.setText(R.string.shutter_browse_title)
         binding.gridSubtitle.text = when {
-            photos.isNotEmpty() -> resources.getQuantityString(R.plurals.photos_count, photos.size, photos.size)
-            status.linked -> getString(status.label)
-            else -> getString(R.string.photos_subtitle_version, getString(status.label), BuildConfig.VERSION_NAME)
+            photos.isNotEmpty() -> "$name · ${resources.getQuantityString(R.plurals.photos_count, photos.size, photos.size)}"
+            else -> "$name · ${getString(status.label)}"
         }
         if (photos.isNotEmpty()) return
 
         val color = androidx.core.content.ContextCompat.getColorStateList(this, status.color)
         binding.emptyStatusDot.backgroundTintList = color
-        binding.emptyCameraName.text = name
+        binding.emptyCameraName.text = if (prefs.cameraAddress.isEmpty()) {
+            getString(R.string.empty_title)
+        } else {
+            getString(R.string.empty_title_camera, name)
+        }
         binding.emptyStatusBadge.text = getString(status.label)
         binding.emptyStatusBadge.setTextColor(color)
-        binding.emptyChipRaw.setText(if (prefs.cameraRaw) R.string.chip_raw_jpg else R.string.chip_jpg_only)
+        binding.emptyChipRaw.setText(if (prefs.cameraRaw) R.string.chip_studio_raw else R.string.chip_studio_jpg)
         binding.emptyChipProtect.setText(if (prefs.cameraDeleteAllowed) R.string.chip_card_delete else R.string.chip_card_protected)
         binding.emptyChipFast.visibility = if (prefs.cameraFastList) View.VISIBLE else View.GONE
 
-        emptyAction = when {
-            prefs.cameraAddress.isEmpty() -> EmptyAction.PAIR
-            !prefs.cameraEnabled -> EmptyAction.ENABLE
-            CameraPhotos.downloading -> EmptyAction.STOP
-            CameraPhotos.reachable -> EmptyAction.IMPORT
-            prefs.cameraWifi.isNotEmpty() -> EmptyAction.WIFI
-            else -> EmptyAction.CHECK
+        val action = nextEmptyAction(prefs)
+        emptyAction = action
+        binding.emptyPrimaryAction.visibility = if (action == null) View.GONE else View.VISIBLE
+        if (action != null) {
+            binding.emptyPrimaryAction.setText(action.label)
+            binding.emptyPrimaryAction.setIconResource(action.icon)
         }
-        binding.emptyPrimaryAction.setText(emptyAction.label)
-        binding.emptyPrimaryAction.setIconResource(emptyAction.icon)
+    }
+
+    private fun nextEmptyAction(prefs: Prefs): EmptyAction? = when {
+        prefs.cameraAddress.isEmpty() -> EmptyAction.PAIR
+        !prefs.cameraEnabled -> EmptyAction.ENABLE
+        CameraPhotos.downloading -> EmptyAction.STOP
+        CameraPhotos.reachable || CameraLinkService.instance?.ready == true -> EmptyAction.IMPORT
+        prefs.cameraWifi.isNotEmpty() -> EmptyAction.WIFI
+        else -> null
     }
 
     private fun runEmptyAction() {
         when (emptyAction) {
-            EmptyAction.PAIR, EmptyAction.CHECK -> openSettings()
+            EmptyAction.PAIR -> openSettings()
             EmptyAction.ENABLE -> {
                 Prefs(this).cameraEnabled = true
                 FujifilmCamera.watch(this)
@@ -581,6 +597,7 @@ class PhotoViewerActivity : ScreenActivity() {
             EmptyAction.STOP -> CameraPhotos.stopImport()
             EmptyAction.IMPORT -> importRemaining()
             EmptyAction.WIFI -> CameraPhotos.connect(this) { refresh() }
+            null -> return
         }
         refresh()
     }
@@ -650,8 +667,8 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    /** Opened from the shutter screen, it is still there underneath. */
-    private fun openShutter() {
+    /** Back to the home screen: opened from it, it is still there underneath. */
+    private fun openHome() {
         if (home) {
             startActivity(android.content.Intent(this, ShutterActivity::class.java).putExtra(ShutterActivity.EXTRA_SHUTTER, true))
         } else {
@@ -666,13 +683,11 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.viewerEdit.setOnClickListener { editCurrent() }
         binding.viewerInfo.setOnClickListener { openInfoForCurrent() }
         binding.viewerDelete.setOnClickListener { deleteCurrent() }
-        binding.navShutter.setOnClickListener { openShutter() }
+        binding.navBack.setOnClickListener { openHome() }
         binding.navSettings.setOnClickListener { openSettings() }
         listOf(binding.gridLink, binding.cameraLinkBox).forEach { pill -> pill.root.setOnClickListener { onLinkPill() } }
-        binding.emptyCardShutter.setOnClickListener { openShutter() }
-        binding.emptyCardSettings.setOnClickListener { openSettings() }
         binding.emptyPrimaryAction.setOnClickListener { runEmptyAction() }
-        binding.emptyFooter.text = getString(R.string.empty_footer, BuildConfig.VERSION_NAME)
+        binding.emptyFooter.text = getString(R.string.app_version, BuildConfig.VERSION_NAME)
     }
 
     private fun openSettings() = startActivity(android.content.Intent(this, CameraActivity::class.java))
@@ -1616,14 +1631,14 @@ class PhotoViewerActivity : ScreenActivity() {
             pill.backgroundTintList = android.content.res.ColorStateList.valueOf(if (on) PILL_ON else PILL_OFF)
             (pill as TextView).setTextColor(if (on) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
         }
-        // Kept in its room while selecting, so the tiles do not jump; the shutter and settings likewise.
+        // Kept in its room while selecting, so the tiles do not jump; the way home and the settings likewise.
         binding.filterScroll.visibility = when {
             offered.isEmpty() -> View.GONE
             selecting -> View.INVISIBLE
             else -> View.VISIBLE
         }
         val nav = if (selecting) View.INVISIBLE else View.VISIBLE
-        binding.navShutter.visibility = nav
+        binding.navBack.visibility = nav
         binding.navSettings.visibility = nav
     }
 

@@ -84,9 +84,9 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_CAMERA_FAST_LIST, true)
         set(value) = prefs.edit().putBoolean(KEY_CAMERA_FAST_LIST, value).apply()
 
-    /** Whether the app opens on the gallery's grid rather than the shutter screen. */
+    /** Whether the app opens on the gallery's grid rather than the studio home; off unless chosen in the settings. */
     var openGalleryFirst: Boolean
-        get() = prefs.getBoolean(KEY_OPEN_GALLERY_FIRST, true)
+        get() = prefs.getBoolean(KEY_OPEN_GALLERY_FIRST, false)
         set(value) = prefs.edit().putBoolean(KEY_OPEN_GALLERY_FIRST, value).apply()
 
     /** Whether deleting in the gallery deletes the camera card's original too; off, the card is protected. */

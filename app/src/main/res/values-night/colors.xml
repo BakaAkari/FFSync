@@ -7,17 +7,23 @@
     <color name="brand_on_primary_container">#D6E3FF</color>
     <color name="brand_secondary_container">#3B4254</color>
     <color name="brand_on_secondary_container">#DCE2F9</color>
-    <color name="camera_download">#66BB6A</color>
-    <color name="camera_browse">#7CACF8</color>
-    <color name="camera_stop">#EF5350</color>
-    <color name="camera_shutter">#E8EAED</color>
-    <color name="camera_on_button">#FF202124</color>
-    <color name="camera_off">#5F6368</color>
     <color name="status_ready">#34D399</color>
     <color name="status_busy">#FBBF24</color>
     <color name="status_offline">#64748B</color>
     <color name="status_error">#F87171</color>
-    <color name="camera_download_container">#163A22</color>
-    <color name="camera_stop_container">#43191A</color>
-    <color name="camera_off_container">#2A2D33</color>
+    <!-- v0.4 Obsidian Studio: the flagship home is always this dark instrument look. -->
+    <color name="studio_bg">#0B0C0E</color>
+    <color name="studio_surface">#13161C</color>
+    <color name="studio_surface_hero">#0E1015</color>
+    <color name="studio_surface_dock">#101319</color>
+    <color name="studio_border">#232833</color>
+    <color name="studio_border_subtle">#1B1F29</color>
+    <color name="studio_text_primary">#F4F6FA</color>
+    <color name="studio_text_secondary">#8E98AB</color>
+    <color name="studio_text_muted">#5C6577</color>
+    <color name="studio_emerald">#00C48C</color>
+    <color name="studio_emerald_dim">#1F00C48C</color>
+    <color name="studio_crimson">#D93829</color>
+    <color name="studio_crimson_dim">#26D93829</color>
+    <color name="studio_amber">#F59E0B</color>
 </resources>

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Module C: the machined shutter dial. Held, it holds the camera's shutter
+    button down too; faded while Bluetooth does not reach the camera.
+-->
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    style="@style/StudioCard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="18dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingEnd="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/photos_nav_shutter"
+                android:textColor="@color/studio_text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/shutterAvailability"
+                style="@style/StudioChip"
+                android:layout_marginTop="8dp"
+                android:layout_marginEnd="0dp"
+                android:fontFamily="sans-serif"
+                android:letterSpacing="0"
+                android:paddingHorizontal="10dp"
+                android:textSize="11sp"
+                tools:text="@string/status_bluetooth" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/shutter_studio_hint"
+                android:textColor="@color/studio_text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="124dp"
+            android:layout_height="124dp">
+
+            <ImageView
+                android:id="@+id/shutterButton"
+                android:layout_width="124dp"
+                android:layout_height="124dp"
+                android:clickable="true"
+                android:contentDescription="@string/shutter_button"
+                android:focusable="true"
+                android:scaleType="fitCenter"
+                android:src="@drawable/art_shutter_dial" />
+        </FrameLayout>
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

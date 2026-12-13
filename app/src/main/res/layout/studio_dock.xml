@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The home screen's bottom dock, one entry each: the film suggestions, the
+    Wi-Fi import with its progress, and the camera settings. The navigation
+    bar's inset is added to the bottom padding from the code.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_studio_dock"
+    android:baselineAligned="false"
+    android:orientation="horizontal"
+    android:paddingHorizontal="8dp"
+    android:paddingTop="5dp"
+    android:paddingBottom="4dp">
+
+    <LinearLayout
+        android:id="@+id/dockFilm"
+        style="@style/StudioDockItem">
+
+        <ImageView
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/art_icon_film" />
+
+        <TextView
+            style="@style/StudioDockLabel"
+            android:text="@string/dock_film" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/dockSync"
+        style="@style/StudioDockItem">
+
+        <FrameLayout
+            android:layout_width="32dp"
+            android:layout_height="32dp">
+
+            <ImageView
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/art_icon_wifi" />
+
+            <com.google.android.material.progressindicator.CircularProgressIndicator
+                android:id="@+id/downloadProgress"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center"
+                android:visibility="invisible"
+                app:indicatorColor="@color/studio_emerald"
+                app:indicatorSize="32dp"
+                app:trackColor="@color/studio_border"
+                app:trackThickness="2dp" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/downloadText"
+            style="@style/StudioDockLabel"
+            android:fontFeatureSettings="tnum"
+            android:text="@string/dock_sync" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/dockSettings"
+        style="@style/StudioDockItem">
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_margin="2dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_settings"
+            app:tint="@color/studio_text_primary" />
+
+        <TextView
+            style="@style/StudioDockLabel"
+            android:text="@string/dock_settings" />
+    </LinearLayout>
+</LinearLayout>

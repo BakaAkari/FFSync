@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keeps the hero's text legible over the camera, darkest on the left. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="0"
+        android:centerColor="#990E1015"
+        android:endColor="#000E1015"
+        android:startColor="#F20E1015" />
+</shape>

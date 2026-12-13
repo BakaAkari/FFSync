@@ -42,10 +42,7 @@
     <string name="camera_on_wifi">Connected over the camera\'s Wi-Fi</string>
     <string name="title_shutter">Shutter</string>
     <string name="shutter_button">Shutter button</string>
-    <string name="shutter_ready">Ready</string>
     <string name="shutter_link">Communicate with the camera</string>
-    <string name="shutter_link_off">Off: the camera is not watched, connected to or sent anything</string>
-    <string name="shutter_hint">Tap for one photo. Hold for as long as the camera\'s own button would be held: continuous shooting or bulb.</string>
     <string name="shutter_open_xapp">Open FUJIFILM XApp</string>
     <string name="title_photos">Photos</string>
     <string name="photos_download_new">Download new photos</string>
@@ -54,7 +51,6 @@
     <string name="photos_play">Play the film</string>
     <string name="photos_play_failed">This film cannot be played on this phone</string>
     <string name="photos_download_stop">Stop downloading</string>
-    <string name="photos_disconnect_short">Disconnect</string>
     <string name="photos_progress">%1$d of %2$d</string>
     <string name="photos_trashed">Moved to trash</string>
     <string name="photos_camera_connect">Connect to the camera</string>
@@ -226,7 +222,7 @@
     <string name="photos_selection_downloading_detail">Downloading %1$d of %2$d · %3$s</string>
     <string name="photos_selection_stop">Stop downloading the selected photos</string>
     <string name="camera_gallery_first_switch">Open gallery on launch</string>
-    <string name="camera_gallery_first_explanation">Go straight to the photo grid when opening the app; switch to remote shutter or camera settings from the gallery bar.</string>
+    <string name="camera_gallery_first_explanation">Go straight to the photo grid when opening the app; the back arrow in the gallery bar returns to the home screen.</string>
     <string name="camera_delete_switch">Also delete from camera card</string>
     <string name="camera_delete_explanation">Off by default to protect originals on the camera card: deleting in the gallery only moves the phone copy to trash. Turn on to permanently delete from the camera card too.</string>
     <string name="photos_nav_shutter">Remote shutter</string>
@@ -275,7 +271,6 @@
 
     <!-- v0.3: the empty gallery dashboard and the shutter control hub. -->
     <string name="app_version" translatable="false">FFSync %1$s</string>
-    <string name="photos_subtitle_version" translatable="false">%1$s · v%2$s</string>
     <plurals name="photos_count">
         <item quantity="one">%d photo</item>
         <item quantity="other">%d photos</item>
@@ -289,35 +284,48 @@
     <string name="status_standby">Standby / out of range</string>
     <string name="photos_empty_hint">With the camera on, Bluetooth keeps its location in sync. Tap below to join the camera\'s Wi-Fi and bring the photos over.</string>
     <string name="photos_empty_hint_unchosen">Pair your Fujifilm camera to sync its location and bring its photos over.</string>
-    <string name="chip_raw_jpg">RAW + JPG</string>
-    <string name="chip_jpg_only">JPEG only</string>
     <string name="chip_card_protected">Card read-only</string>
     <string name="chip_card_delete">Card deletion allowed</string>
     <string name="chip_fast_list">Fast listing</string>
-    <string name="chip_geo_on">Location sync on</string>
-    <string name="chip_geo_off">Location sync off</string>
-    <string name="empty_action_pair">Pair and choose a camera</string>
+    <string name="empty_action_pair">Pair a camera</string>
     <string name="empty_action_enable">Turn on camera communication</string>
     <string name="empty_action_stop">Stop the transfer</string>
     <string name="empty_action_import">Connect and import new photos</string>
-    <string name="empty_action_wifi">Join the camera\'s Wi-Fi</string>
-    <string name="empty_action_check">Check the camera and settings</string>
-    <string name="card_shutter_sub">Shoot remotely, film tips</string>
-    <string name="card_settings_sub">Pairing, location, RAF, diagnostics</string>
-    <string name="empty_footer">FFSync %1$s · 102MP 1:1 focus check · Film simulations · EXIF frame sharing</string>
-    <string name="shutter_bt_ready">Bluetooth connected</string>
-    <string name="shutter_bt_connecting">Bluetooth connecting</string>
-    <string name="shutter_bt_off">Bluetooth idle</string>
-    <string name="shutter_wifi_joined">Camera Wi-Fi joined</string>
-    <string name="shutter_wifi_idle">Wi-Fi idle</string>
-    <string name="shutter_download_title">Import new</string>
-    <string name="shutter_download_sub_ready">Over the camera\'s Wi-Fi</string>
-    <string name="shutter_download_sub_offline">Needs Bluetooth first</string>
-    <string name="shutter_download_sub_joined">Tap to leave the camera\'s Wi-Fi</string>
+    <string name="empty_action_wifi">Try the saved camera Wi-Fi</string>
     <string name="shutter_browse_title">Photo gallery</string>
-    <string name="shutter_browse_sub">Hold to sync new photos</string>
     <string name="shutter_avail_bluetooth">Needs Bluetooth</string>
-    <string name="shutter_avail_wifi">Unavailable during Wi-Fi transfer</string>
+    <string name="shutter_avail_wifi">Busy with a Wi-Fi transfer</string>
     <string name="film_card_title">Film simulation tips</string>
-    <string name="film_card_sub">Picked for the light and setting right now</string>
+    <!-- v0.4: the Obsidian Studio home, its dock, and the calm empty gallery. -->
+    <string name="studio_version" translatable="false">v%1$s</string>
+    <string name="hero_spec_gfx" translatable="false">MEDIUM FORMAT · 44×33 · 102MP</string>
+    <string name="hero_spec_generic" translatable="false">FUJIFILM · DIGITAL CAMERA</string>
+    <string name="studio_detail_unchosen">Pair your camera under Settings below</string>
+    <string name="studio_detail_off">Turn on the switch above to listen for the camera</string>
+    <string name="studio_detail_listening">Listening over Bluetooth in the background</string>
+    <string name="studio_detail_ready">Tap Wi-Fi sync below to pull new shots</string>
+    <string name="studio_detail_joined">On the camera\'s Wi-Fi · leave it from the dock below</string>
+    <string name="studio_detail_retry">Tap Wi-Fi sync below to try again</string>
+    <string name="chip_studio_geo">BLE GPS</string>
+    <string name="chip_studio_raw" translatable="false">RAF+JPG</string>
+    <string name="chip_studio_jpg">JPG only</string>
+    <string name="chip_studio_protect">Card read-only</string>
+    <string name="chip_studio_delete">Card delete on</string>
+    <plurals name="gallery_sub_count">
+        <item quantity="one">%d photo on this phone · hold to sync</item>
+        <item quantity="other">%d photos on this phone · hold to sync</item>
+    </plurals>
+    <string name="gallery_sub_empty">Browse camera and phone photos · hold to sync</string>
+    <string name="gallery_enter">Open ›</string>
+    <string name="shutter_studio_hint">Tap for one shot\nHold for burst or Bulb</string>
+    <string name="dock_film">Film sims</string>
+    <string name="dock_sync">Wi-Fi sync</string>
+    <string name="dock_settings">Settings</string>
+    <string name="dock_disconnect">Leave Wi-Fi</string>
+    <string name="dock_progress" translatable="false">%1$d/%2$d</string>
+    <string name="dock_sync_offline">Turn on the camera\'s Bluetooth first, or tap to connect to the camera\'s Wi-Fi</string>
+    <string name="photos_nav_home">Back to home</string>
+    <string name="empty_title">No imported photos yet</string>
+    <string name="empty_title_camera">%1$s · gallery empty</string>
+    <string name="empty_hint_camera_off">Switch the camera on: it is found automatically and a one-tap import appears here.</string>
 </resources>
