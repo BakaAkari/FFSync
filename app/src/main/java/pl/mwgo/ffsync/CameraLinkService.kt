@@ -370,7 +370,8 @@ class CameraLinkService : Service() {
         val known = manager.allProviders
             .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
             .filter { it.hasAccuracy() && it.accuracy <= FujifilmGeo.MAX_ACCURACY_M && age(it) <= KNOWN_MAX_AGE_MS }
-            .maxByOrNull { it.elapsedRealtimeNanos }
+            // GPS's own ahead of a newer one from elsewhere, for the same reason as in locate.
+            .maxWithOrNull(compareBy<Location>({ it.provider == LocationManager.GPS_PROVIDER }, { it.elapsedRealtimeNanos }))
         if (known == null) {
             GeoLog.add(this, "No recent last known location to send first")
             return
@@ -399,7 +400,10 @@ class CameraLinkService : Service() {
 
     /**
      * A fresh fix, or null without the permission, with location turned off, or
-     * when nothing accurate enough came in time.
+     * when nothing accurate enough came in time. GPS first: on some phones sold
+     * in China the fused and network fixes come from a provider that shifts them
+     * into GCJ-02, hundreds of metres off on a map in WGS-84 as the camera's EXIF
+     * is. Only when GPS has nothing in time, indoors, does the other one answer.
      */
     private fun locate(result: (Location?) -> Unit) {
         val manager = getSystemService(LocationManager::class.java)
@@ -407,12 +411,26 @@ class CameraLinkService : Service() {
             result(null)
             return
         }
-        val provider = when {
+        val fallback = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.hasProvider(LocationManager.FUSED_PROVIDER) ->
                 LocationManager.FUSED_PROVIDER
-            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
             else -> LocationManager.NETWORK_PROVIDER
         }
+        if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            locate(manager, fallback, LOCATE_TIMEOUT_MS, result)
+            return
+        }
+        locate(manager, LocationManager.GPS_PROVIDER, GPS_TIMEOUT_MS) { fix ->
+            if (fix != null) {
+                result(fix)
+            } else {
+                GeoLog.add(this, "No GPS fix in time, asking $fallback")
+                locate(manager, fallback, LOCATE_TIMEOUT_MS - GPS_TIMEOUT_MS, result)
+            }
+        }
+    }
+
+    private fun locate(manager: LocationManager, provider: String, timeoutMs: Long, result: (Location?) -> Unit) {
         locating?.cancel()
         val signal = CancellationSignal().also { locating = it }
         var answered = false
@@ -426,11 +444,11 @@ class CameraLinkService : Service() {
                 result(good)
             }
         }
-        main.postAtTime({ signal.cancel(); finish(null) }, signal, android.os.SystemClock.uptimeMillis() + LOCATE_TIMEOUT_MS)
+        main.postAtTime({ signal.cancel(); finish(null) }, signal, android.os.SystemClock.uptimeMillis() + timeoutMs)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val request = android.location.LocationRequest.Builder(0)
                 .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
-                .setDurationMillis(LOCATE_TIMEOUT_MS)
+                .setDurationMillis(timeoutMs)
                 .build()
             manager.getCurrentLocation(provider, request, signal, mainExecutor) { main.post { finish(it) } }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -566,11 +584,14 @@ class CameraLinkService : Service() {
     }
 
     companion object {
-        private const val MTU = 185
+        /** Room for the longest write, a long SSID or passphrase read back included, in one packet. */
+        private const val MTU = 247
         private const val MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 5_000L
         private const val OPERATION_TIMEOUT_MS = 5_000L
         private const val LOCATE_TIMEOUT_MS = 30_000L
+        /** Of [LOCATE_TIMEOUT_MS], what GPS has before the fused or network provider is asked. */
+        private const val GPS_TIMEOUT_MS = 20_000L
         /** A last known place older than this is not sent ahead of a fresh fix. */
         private const val KNOWN_MAX_AGE_MS = 120_000L
         private const val PASSIVE_INTERVAL_MS = 10_000L

@@ -32,6 +32,7 @@ object CameraPhotos {
     /** A picture on the camera, in this phone's gallery, or both. */
     data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?) {
         val isVideo: Boolean get() = FujiPtp.isVideoName(filename)
+        val isRaw: Boolean get() = FujiPtp.isRawName(filename)
     }
 
     sealed class State {
@@ -152,12 +153,23 @@ object CameraPhotos {
         }
     }
 
+    /**
+     * A camera with a passphrase, as the GFX100S II, keeps its SSID hidden: it is
+     * looked for by probing first, and once more as a visible one if not found so.
+     */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
-    private fun join(context: Context, wifi: CameraLinkService.Wifi, timeoutMs: Int = JOIN_TIMEOUT_MS) {
+    private fun join(
+        context: Context,
+        wifi: CameraLinkService.Wifi,
+        timeoutMs: Int = JOIN_TIMEOUT_MS,
+        hidden: Boolean = wifi.passphrase.isNotEmpty(),
+    ) {
         update(State.Busy(R.string.photos_step_join))
+        val attempt = generation
         val specifier = WifiNetworkSpecifier.Builder()
             .setSsid(wifi.ssid)
             .setWpa2Passphrase(wifi.passphrase)
+            .setIsHiddenSsid(hidden)
             .apply { runCatching { setBssid(MacAddress.fromString(wifi.bssid)) } }
             .build()
         val request = NetworkRequest.Builder()
@@ -168,13 +180,23 @@ object CameraPhotos {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(available: Network) {
-                Log.i(Prefs.TAG, "Joined the camera's Wi-Fi")
+                Log.i(Prefs.TAG, "Joined the camera's Wi-Fi${if (hidden) ", hidden" else ""}")
                 network = available
+                main.post { if (attempt == generation) hold(context) }
                 onWorker { open(context, available) }
             }
 
             override fun onUnavailable() {
-                main.post { fail(context.getString(R.string.photos_join_failed)) }
+                main.post {
+                    if (attempt != generation || networkCallback !== this) return@post
+                    networkCallback = null
+                    if (hidden) {
+                        Log.i(Prefs.TAG, "The camera's Wi-Fi not found as hidden, looking for it as visible")
+                        join(context, wifi, timeoutMs, hidden = false)
+                    } else {
+                        fail(context.getString(R.string.photos_join_failed))
+                    }
+                }
             }
 
             override fun onLost(lost: Network) {
@@ -238,7 +260,10 @@ object CameraPhotos {
         var last: Exception? = null
         while (System.currentTimeMillis() < deadline) {
             try {
-                return FujiPtp.open(available.socketFactory, name)
+                return FujiPtp.open(name, bind = { socket ->
+                    available.bindSocket(socket)
+                    Log.i(Prefs.TAG, "Socket bound to the camera's network $available")
+                })
             } catch (error: Exception) {
                 last = error
                 Thread.sleep(if (error is FujiPtp.PtpException) 500 else 1_000)
@@ -292,10 +317,12 @@ object CameraPhotos {
         val answered = known + checked.mapNotNull { (handle, it) -> it?.let { handle to it } } + read
         val all = handles.mapNotNull { answered[it] }
         CameraListing.save(context, address, all)
-        cameraPhotos = all.filter { it.isJpeg || it.isVideo }
+        val raws = Prefs(context).cameraRaw
+        cameraPhotos = all.filter { it.isJpeg || it.isVideo || raws && it.isRaw }
         Log.i(
             Prefs.TAG,
-            "Camera JPEGs and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
+            "Camera JPEGs, raws and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
+                "raws ${cameraPhotos.count { it.isRaw }}, " +
                 "newest ${cameraPhotos.maxByOrNull { it.captureDate }}",
         )
     }
@@ -339,6 +366,8 @@ object CameraPhotos {
         listOf(
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            // Where a raw goes that the pictures collection would not take, see insert.
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
         ).forEach { collection ->
             runCatching {
                 context.contentResolver.query(
@@ -356,8 +385,9 @@ object CameraPhotos {
         }
         val found = unknown.mapNotNull { info ->
             val taken = taken(info.captureDate)
+            // DSCF2255.RAF and DSCF2255.JPG share a stem: a raw is found only as a raw, a JPEG never as one.
             val copy = onPhone[stem(info.filename)]
-                ?.filter { it.taken > 0 && kotlin.math.abs(it.taken - taken) <= SAME_PICTURE_MS }
+                ?.filter { it.taken > 0 && kotlin.math.abs(it.taken - taken) <= SAME_PICTURE_MS && FujiPtp.isRawName(it.name) == info.isRaw }
                 // The original ahead of an edited copy, then the nearest in time.
                 ?.minWithOrNull(compareBy<Copy> { !it.name.equals(info.filename, ignoreCase = true) }.thenBy { kotlin.math.abs(it.taken - taken) })
                 ?: return@mapNotNull null
@@ -365,9 +395,11 @@ object CameraPhotos {
         }
         history.addAll(found)
         val newestOnPhone = found.maxOfOrNull { it.taken } ?: 0L
+        // Raws listed for the first time would otherwise all be new, the whole card of them: only those after the newest picture already here are.
+        val newestKnown = maxOf(newestOnPhone, history.all().values.maxOfOrNull { it.optLong("taken") } ?: 0L)
         val foundKeys = found.map { it.key }.toSet()
         val deletedHere = unknown
-            .filter { key(address, it) !in foundKeys && taken(it.captureDate) <= newestOnPhone }
+            .filter { key(address, it) !in foundKeys && taken(it.captureDate) <= if (it.isRaw) newestKnown else newestOnPhone }
             .map { History.Entry(key(address, it), null, it.filename, taken(it.captureDate)) }
         history.skipAll(deletedHere)
         Log.i(
@@ -456,6 +488,42 @@ object CameraPhotos {
         networkCallback = null
         network = null
         cameraPhotos = emptyList()
+        letGo()
+    }
+
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    /**
+     * From joining the camera's Wi-Fi until leaving it: the radio kept out of its
+     * power save, and the phone awake with the screen off for a long import.
+     */
+    private fun hold(context: Context) {
+        if (wifiLock == null) wifiLock = runCatching {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION") android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            context.getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(mode, LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { Log.w(Prefs.TAG, "No Wi-Fi lock", it) }.getOrNull()
+        if (wakeLock == null) wakeLock = runCatching {
+            context.getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, LOCK_TAG).apply {
+                    setReferenceCounted(false)
+                    acquire(WAKE_LIMIT_MS)
+                }
+        }.onFailure { Log.w(Prefs.TAG, "No wake lock", it) }.getOrNull()
+    }
+
+    private fun letGo() {
+        wifiLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wifiLock = null
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock = null
     }
 
     /** Set while the viewer is open: the camera stays on its Wi-Fi a while longer for the next picture. */
@@ -627,8 +695,8 @@ object CameraPhotos {
             return
         }
         connect(app, otherwise = { done(null) }) {
-            // Remembered from an earlier session, it gets its handle from this one.
-            val current = photo.takeIf { it.handle != null } ?: photos(app).firstOrNull { it.key == photo.key }
+            // Its handle always from this session: one from an earlier session, before the Wi-Fi dropped, may name another file now.
+            val current = photos(app).firstOrNull { it.key == photo.key && it.handle != null }
                 ?: return@connect done(null)
             fetchOnWorker(app, current) { uri ->
                 if (importing == null) update(State.Ready)
@@ -768,6 +836,11 @@ object CameraPhotos {
         // Not in the download's mode: the camera answers about half a second sooner. It serves
         // a file only once asked for its info, and leaves a read without it to time out.
         val info = session.objectInfo(handle)
+        if (info.isRaw) {
+            // A raw's JPEG is too big for the head of the file, and the raw itself too big to read: just the JPEG's bytes.
+            val jpeg = FujiPtp.rafJpeg(THUMBNAIL_HEAD) { offset, size -> session.partial(handle, offset, size) } ?: return null
+            return runCatching { upright(jpeg, null, listOf(jpeg)) }.getOrNull() ?: jpeg
+        }
         val head = session.partial(handle, 0, THUMBNAIL_HEAD)
         // A film's object info gives the sensor's size, not the frame's: nothing to cut to.
         return runCatching { if (info.isVideo) null else upright(head, info) }.getOrNull() ?: FujiPtp.embeddedJpeg(head)
@@ -779,12 +852,17 @@ object CameraPhotos {
      * black bars around a picture of other proportions, and lie as the sensor
      * saw them; cut to the picture and set upright as its EXIF says.
      */
-    private fun upright(head: ByteArray, info: FujiPtp.ObjectInfo): ByteArray? {
-        val preview = FujiPtp.embeddedJpegs(head)
-            .mapNotNull { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+    private fun upright(
+        head: ByteArray,
+        info: FujiPtp.ObjectInfo?,
+        previews: List<ByteArray> = FujiPtp.embeddedJpegs(head),
+    ): ByteArray? {
+        val preview = previews
+            .mapNotNull { decodeBounded(it, PREVIEW_SIDE) }
             .maxByOrNull { it.width } ?: return null
         var crop = android.graphics.Rect(0, 0, preview.width, preview.height)
-        if (info.width > 0 && info.height > 0) {
+        // A raw's JPEG has no bars to cut: [info] is null for it.
+        if (info != null && info.width > 0 && info.height > 0) {
             val ratio = info.width.toFloat() / info.height
             if (preview.width.toFloat() / preview.height < ratio) {
                 val h = (preview.width / ratio).toInt()
@@ -806,6 +884,30 @@ object CameraPhotos {
             it.toByteArray()
         }
     }
+
+    /** Halved until no longer than [longest]: a raw's JPEG may be far larger than a tile. */
+    private fun decodeBounded(bytes: ByteArray, longest: Int): android.graphics.Bitmap? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > longest) sample *= 2
+        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /**
+     * The JPEG inside a RAF on the phone, read by the offsets in its head, for
+     * the decoder, which reads no raw; null for any other file. Off the main thread.
+     */
+    fun rafJpeg(context: Context, uri: Uri): ByteArray? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            val channel = java.io.FileInputStream(descriptor.fileDescriptor).channel
+            FujiPtp.rafJpeg(0) { offset, size ->
+                val buffer = java.nio.ByteBuffer.allocate(size)
+                while (buffer.hasRemaining() && channel.read(buffer, offset + buffer.position()) > 0) Unit
+                buffer.array().copyOf(buffer.position())
+            }
+        }
+    }.onFailure { Log.w(Prefs.TAG, "No JPEG read out of $uri", it) }.getOrNull()
 
     private fun fetchOnWorker(
         context: Context,
@@ -836,7 +938,11 @@ object CameraPhotos {
         }
     }
 
-    /** On the worker: the original, chunk by chunk, straight into MediaStore. */
+    /**
+     * On the worker: the original, chunk by chunk, into a partial file kept
+     * across a dropped Wi-Fi, then whole into MediaStore. A partial file left
+     * from before is carried on from its last 512 byte boundary.
+     */
     private fun download(context: Context, handle: Int, stoppable: Boolean): Uri {
         val session = ptp ?: throw IllegalStateException("no session")
         session.setProperty16(FujiPtp.DPC_COMPRESS, 2)
@@ -844,6 +950,42 @@ object CameraPhotos {
             val info = session.objectInfo(handle)
             val prefs = Prefs(context)
             val taken = taken(info.captureDate)
+            val part = partFile(context, key(prefs.cameraAddress, info))
+            try {
+                java.io.RandomAccessFile(part, "rw").use { file ->
+                    var offset = CameraTransfer.resumeOffset(file.length(), info.size)
+                    file.setLength(offset)
+                    file.seek(offset)
+                    if (offset > 0) Log.i(Prefs.TAG, "Carrying on with ${info.filename} from $offset bytes")
+                    while (true) {
+                        if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
+                        val chunk = session.partial(handle, offset, FujiPtp.CHUNK)
+                        file.write(chunk)
+                        offset += chunk.size
+                        when (CameraTransfer.afterChunk(info.isVideo, chunk.size, offset, info.size)) {
+                            CameraTransfer.Next.MORE -> continue
+                            CameraTransfer.Next.END -> break
+                            CameraTransfer.Next.PROBE -> {
+                                // A short chunk is the end only if nothing comes after it; a camera that will not read past the end says so as an error.
+                                val more = try {
+                                    session.partial(handle, offset, FujiPtp.CHUNK)
+                                } catch (error: FujiPtp.PtpException) {
+                                    ByteArray(0)
+                                }
+                                if (more.isEmpty()) break
+                                Log.i(Prefs.TAG, "${info.filename} went on past a short chunk at $offset bytes")
+                                file.write(more)
+                                offset += more.size
+                                if (CameraTransfer.afterChunk(info.isVideo, more.size, offset, info.size) == CameraTransfer.Next.END) break
+                            }
+                        }
+                    }
+                    Log.i(Prefs.TAG, "Imported ${info.filename}, $offset bytes")
+                }
+            } catch (error: java.util.concurrent.CancellationException) {
+                part.delete()
+                throw error
+            }
             // Films into the same folder as the photos, the camera's own, as the video collection allows.
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, info.filename)
@@ -853,34 +995,17 @@ object CameraPhotos {
                 if (taken > 0) put(MediaStore.MediaColumns.DATE_TAKEN, taken)
             }
             val resolver = context.contentResolver
-            val collection = if (info.isVideo) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            }
-            val uri = resolver.insert(collection, values)
-                ?: throw IllegalStateException("MediaStore refused ${info.filename}")
+            val uri = insert(context, info, values)
             try {
-                resolver.openOutputStream(uri)!!.use { out ->
-                    var offset = 0L
-                    while (true) {
-                        if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
-                        val chunk = session.partial(handle, offset, FujiPtp.CHUNK)
-                        out.write(chunk)
-                        offset += chunk.size
-                        // A photo's size in the object info is not to be trusted; a short chunk is its end.
-                        // A film's is, and the camera cuts a film's chunks short now and then.
-                        if (if (info.isVideo) chunk.isEmpty() || offset >= info.size else chunk.size < FujiPtp.CHUNK) break
-                    }
-                    Log.i(Prefs.TAG, "Imported ${info.filename}, $offset bytes")
-                }
-                // Before the gallery sees it: its place put right where the camera's was stale.
-                if (!info.isVideo) PhotoPlace.correct(context, uri, info.filename)
+                resolver.openOutputStream(uri)!!.use { out -> part.inputStream().use { it.copyTo(out, FujiPtp.CHUNK) } }
+                // Before the gallery sees it: its place put right where the camera's was stale. Never a raw's: ExifInterface would rewrite it.
+                if (!info.isVideo && !info.isRaw) PhotoPlace.correct(context, uri, info.filename)
                 resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             } catch (error: Exception) {
                 resolver.delete(uri, null, null)
                 throw error
             }
+            part.delete()
             val key = key(prefs.cameraAddress, info)
             val history = History(context)
             if (key in history.trashed()) {
@@ -902,6 +1027,40 @@ object CameraPhotos {
         } finally {
             runCatching { session.setProperty16(FujiPtp.DPC_COMPRESS, 0) }
         }
+    }
+
+    /**
+     * Where a picture goes: a film among the films, a photo among the pictures.
+     * A raw too, where the phone's MediaStore takes its type; one that refuses
+     * it gets it in Download/<camera> instead.
+     */
+    private fun insert(context: Context, info: FujiPtp.ObjectInfo, values: ContentValues): Uri {
+        val resolver = context.contentResolver
+        if (info.isVideo) {
+            return resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: throw IllegalStateException("MediaStore refused ${info.filename}")
+        }
+        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        if (!info.isRaw) return resolver.insert(pictures, values) ?: throw IllegalStateException("MediaStore refused ${info.filename}")
+        val uri = try {
+            resolver.insert(pictures, values)
+        } catch (error: IllegalArgumentException) {
+            Log.w(Prefs.TAG, "Pictures refused ${info.filename}: ${error.message}")
+            null
+        }
+        if (uri != null) return uri
+        Log.i(Prefs.TAG, "${info.filename} into Download instead")
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, FujifilmCamera.downloadsFolder(context))
+        return resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            ?: throw IllegalStateException("MediaStore refused ${info.filename}")
+    }
+
+    /** Where a download is kept until whole; ones left over a week are given up. */
+    private fun partFile(context: Context, key: String): File {
+        val folder = File(context.cacheDir, PARTS_DIR).apply { mkdirs() }
+        val old = System.currentTimeMillis() - PART_KEPT_MS
+        folder.listFiles()?.filter { it.lastModified() < old }?.forEach { it.delete() }
+        return File(folder, "${key.hashCode()}.part")
     }
 
     /** What makes a picture the same one again, as XApp keys it: date and file name, per camera. */
@@ -1008,6 +1167,13 @@ object CameraPhotos {
     private const val PREVIEWS_DIR = "camera-previews"
     private const val OLD_PREVIEWS_DIR = "camera-thumbs"
     private const val PREVIEW_QUALITY = 88
+    /** The longest side a preview is decoded at. */
+    private const val PREVIEW_SIDE = 2048
+    private const val PARTS_DIR = "camera-partials"
+    private const val PART_KEPT_MS = 7 * 24 * 3600_000L
+    private const val LOCK_TAG = "FFSync:camera"
+    /** A wake lock that is never let go of still ends. */
+    private const val WAKE_LIMIT_MS = 60 * 60_000L
     private const val CONNECT_LIMIT_MS = 90_000L
     private const val ACCEPT_TIMEOUT_MS = 60_000
     private const val REPLY_TIMEOUT_MS = 15_000

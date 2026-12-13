@@ -8,7 +8,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import javax.net.SocketFactory
 
 /**
  * PTP over the camera's own Wi-Fi, the way a Fujifilm camera speaks it: a PTP/IP
@@ -37,6 +36,7 @@ class FujiPtp private constructor(private val socket: Socket) {
     ) {
         val isJpeg: Boolean get() = format == FORMAT_JPEG || filename.endsWith(".JPG", ignoreCase = true)
         val isVideo: Boolean get() = format == FORMAT_QUICKTIME || isVideoName(filename)
+        val isRaw: Boolean get() = format == FORMAT_RAF || isRawName(filename)
     }
 
     /** Every operation and its answer, for the log. */
@@ -160,18 +160,32 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val FORMAT_JPEG = 0x3801
         /** The camera's MOV films. */
         const val FORMAT_QUICKTIME = 0x300D
+        /** Fuji's own code for its RAF raws; some bodies list them as undefined 0x3800, known then by name. */
+        const val FORMAT_RAF = 0xB103
 
         fun isVideoName(filename: String): Boolean =
             filename.endsWith(".MOV", ignoreCase = true) || filename.endsWith(".MP4", ignoreCase = true)
 
+        fun isRawName(filename: String): Boolean = filename.endsWith(".RAF", ignoreCase = true)
+
         fun mimeType(filename: String): String = when {
             filename.endsWith(".MOV", ignoreCase = true) -> "video/quicktime"
             filename.endsWith(".MP4", ignoreCase = true) -> "video/mp4"
+            isRawName(filename) -> "image/x-fuji-raf"
             else -> "image/jpeg"
         }
         const val CHUNK = 0x100000
+        /** Asked for before connecting: the window the SYN offers is fixed then, see [prepare]. */
+        const val RECEIVE_BUFFER = 1024 * 1024
 
         private const val HEADER = 12
+        private const val ALIGNMENT = 512L
+        private val RAF_MAGIC = "FUJIFILMCCD-RAW ".toByteArray(Charsets.US_ASCII)
+        /** Through the JPEG's offset and length, big-endian at 84 and 88. */
+        private const val RAF_HEADER = 92
+        private const val RAF_JPEG_OFFSET = 84
+        /** Larger than any preview a camera puts in its raw: past this the head is not believed. */
+        private const val RAF_JPEG_MAX = 64L * 1024 * 1024
         private const val CONTAINER_COMMAND = 1
         private const val CONTAINER_DATA = 2
         private const val CONTAINER_RESPONSE = 3
@@ -184,11 +198,16 @@ class FujiPtp private constructor(private val socket: Socket) {
          * Connects, introduces this phone by [name] (the name the camera was
          * paired with, or it answers busy) and opens session 1.
          */
-        fun open(factory: SocketFactory, name: String, timeoutMs: Int = 7_000): FujiPtp {
-            val socket = factory.createSocket()
-            socket.connect(InetSocketAddress(HOST, PORT), 5_000)
+        fun open(name: String, bind: (Socket) -> Unit, timeoutMs: Int = 7_000): FujiPtp {
+            val socket = Socket()
+            try {
+                prepare(socket, bind)
+                socket.connect(InetSocketAddress(HOST, PORT), 5_000)
+            } catch (error: IOException) {
+                runCatching { socket.close() }
+                throw error
+            }
             socket.soTimeout = timeoutMs
-            socket.tcpNoDelay = true
             val stream = DataInputStream(socket.getInputStream())
             socket.getOutputStream().apply { write(initPacket(name)); flush() }
             val length = Integer.reverseBytes(stream.readInt())
@@ -208,6 +227,20 @@ class FujiPtp private constructor(private val socket: Socket) {
                 throw PtpException("OpenSession answered 0x%04X".format(session.code), session.code)
             }
             return ptp
+        }
+
+        /**
+         * Everything that has to be set before connecting. Bound to the camera's
+         * network, the socket goes past a VPN that would otherwise route
+         * 192.168.0.1 into its tunnel. A receive buffer set only after the
+         * connection leaves the window scale the SYN offered too small for a
+         * 1 MiB chunk, and the transfer crawls.
+         */
+        fun prepare(socket: Socket, bind: (Socket) -> Unit) {
+            bind(socket)
+            socket.receiveBufferSize = RECEIVE_BUFFER
+            socket.keepAlive = true
+            socket.tcpNoDelay = true
         }
 
         /**
@@ -240,6 +273,116 @@ class FujiPtp private constructor(private val socket: Socket) {
             }
             return found
         }
+
+        /** Where the JPEG a RAF carries is, as its head says: offset and length, or null when the head is not a RAF's or makes no sense. */
+        fun rafJpegRange(head: ByteArray): Pair<Long, Int>? {
+            if (!isRaf(head) || head.size < RAF_HEADER) return null
+            val buffer = ByteBuffer.wrap(head) // big-endian, unlike PTP
+            val offset = buffer.getInt(RAF_JPEG_OFFSET).toLong() and 0xFFFFFFFFL
+            val length = buffer.getInt(RAF_JPEG_OFFSET + 4).toLong() and 0xFFFFFFFFL
+            if (offset < RAF_HEADER || length < 4 || length > RAF_JPEG_MAX) return null
+            return offset to length.toInt()
+        }
+
+        fun isRaf(head: ByteArray): Boolean =
+            head.size >= RAF_MAGIC.size && (RAF_MAGIC.indices).all { head[it] == RAF_MAGIC[it] }
+
+        /**
+         * The JPEG inside a RAF's head: where the head says it is, or, when that
+         * lies beyond what was read, the first whole JPEG found after the head.
+         * A JPEG cut short by the end of what was read is none.
+         */
+        fun rafEmbeddedJpeg(head: ByteArray): ByteArray? {
+            if (!isRaf(head)) return null
+            rafJpegRange(head)?.let { (offset, length) ->
+                if (offset + length <= head.size && isJpegStart(head, offset.toInt())) {
+                    return head.copyOfRange(offset.toInt(), offset.toInt() + length)
+                }
+            }
+            var at = RAF_HEADER
+            while (at < head.size - 2) {
+                if (isJpegStart(head, at)) {
+                    val end = jpegWalk(head, at)
+                    if (end > 0) return head.copyOfRange(at, end)
+                    // Cut short: what follows is inside it, its EXIF thumbnail, not the preview.
+                    if (end == CUT_SHORT) return null
+                }
+                at++
+            }
+            return null
+        }
+
+        /**
+         * The JPEG inside a RAF, read through [read] (offset, size) without
+         * reading the raw: the head first, then only the JPEG's own bytes, from a
+         * 512 byte boundary as the camera serves fastest. Null for anything not a RAF.
+         */
+        fun rafJpeg(headSize: Int, read: (Long, Int) -> ByteArray): ByteArray? {
+            val head = read(0, maxOf(headSize, RAF_HEADER))
+            if (!isRaf(head)) return null
+            val (offset, length) = rafJpegRange(head) ?: return rafEmbeddedJpeg(head)
+            if (offset + length <= head.size) return rafEmbeddedJpeg(head)
+            val start = offset and -ALIGNMENT
+            val end = offset + length
+            val bytes = ByteArrayOutputStream(length + ALIGNMENT.toInt())
+            var at = start
+            while (at < end) {
+                val piece = read(at, minOf(CHUNK.toLong(), end - at).toInt())
+                if (piece.isEmpty()) break
+                bytes.write(piece)
+                at += piece.size
+            }
+            val data = bytes.toByteArray()
+            val from = (offset - start).toInt()
+            if (data.size < from + length || !isJpegStart(data, from)) return null
+            return data.copyOfRange(from, from + length)
+        }
+
+        private fun isJpegStart(data: ByteArray, at: Int): Boolean =
+            at >= 0 && at + 2 < data.size && data[at] == 0xFF.toByte() && data[at + 1] == 0xD8.toByte() && data[at + 2] == 0xFF.toByte()
+
+        /**
+         * Just past the end marker of the JPEG starting at [start], walking its
+         * segments so the EXIF thumbnail's own end marker is stepped over; null
+         * when the data stops first or is no JPEG.
+         */
+        internal fun jpegEnd(data: ByteArray, start: Int): Int? = jpegWalk(data, start).takeIf { it > 0 }
+
+        /** [jpegEnd], or [CUT_SHORT] or [NOT_JPEG]. */
+        private fun jpegWalk(data: ByteArray, start: Int): Int {
+            var at = start + 2
+            while (at + 3 < data.size) {
+                if (data[at] != 0xFF.toByte()) return NOT_JPEG
+                val marker = data[at + 1].toInt() and 0xFF
+                when {
+                    marker == 0xFF -> at++
+                    marker == 0xD9 -> return at + 2
+                    marker in 0xD0..0xD7 || marker == 0x01 -> at += 2
+                    else -> {
+                        val length = ((data[at + 2].toInt() and 0xFF) shl 8) or (data[at + 3].toInt() and 0xFF)
+                        if (length < 2) return NOT_JPEG
+                        at += 2 + length
+                        // After the scan header, the coded data up to the next marker that is not a stuffed zero or a restart.
+                        if (marker == 0xDA) {
+                            while (at + 1 < data.size) {
+                                if (data[at] == 0xFF.toByte()) {
+                                    val next = data[at + 1].toInt() and 0xFF
+                                    if (next != 0 && next !in 0xD0..0xD7) break
+                                }
+                                at++
+                            }
+                        }
+                    }
+                }
+            }
+            return if (at + 1 < data.size && data[at] == 0xFF.toByte() && data[at + 1] == 0xD9.toByte()) at + 2 else CUT_SHORT
+        }
+
+        private const val CUT_SHORT = -1
+        private const val NOT_JPEG = -2
+
+        /** Down to a 512 byte boundary: read from anywhere else, the camera serves a file many times slower. */
+        fun aligned(offset: Long): Long = offset and -ALIGNMENT
 
         fun initPacket(name: String): ByteArray {
             val buffer = le(82).putInt(82).putInt(INIT_COMMAND_REQUEST).putInt(FUJI_PROTOCOL_VERSION)

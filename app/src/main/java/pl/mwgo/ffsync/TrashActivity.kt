@@ -138,11 +138,14 @@ class TrashActivity : ScreenActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { return contentResolver.loadThumbnail(uri, Size(THUMB_SIDE, THUMB_SIDE), null) }
         }
+        // A RAF the gallery made no small copy of: the JPEG inside it, not the raw.
+        val raf = CameraPhotos.rafJpeg(this, uri)
+        val open = { raf?.inputStream() ?: contentResolver.openInputStream(uri) }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > THUMB_SIDE * 2) sample *= 2
-        return contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+        return open()?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
     }
 
     private companion object {

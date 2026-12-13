@@ -2,7 +2,14 @@ package pl.mwgo.ffsync
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -66,6 +73,122 @@ class FujiPtpTest {
         assertEquals(null, FujiPtp.embeddedJpeg(byteArrayOf(1, 2, 3)))
     }
 
+    @Test
+    fun `a raw is known by fuji's format code or by its name`() {
+        assertTrue(info(FujiPtp.FORMAT_RAF, "DSCF0042.RAF").isRaw)
+        assertTrue(info(0x3800, "DSCF0042.raf").isRaw)
+        assertFalse(info(FujiPtp.FORMAT_JPEG, "DSCF0042.JPG").isRaw)
+        assertFalse(info(FujiPtp.FORMAT_QUICKTIME, "DSCF0042.MOV").isRaw)
+        assertTrue(FujiPtp.isRawName("dscf0042.Raf"))
+        assertFalse(FujiPtp.isRawName("DSCF0042.RAF.JPG"))
+    }
+
+    @Test
+    fun `a raw has fuji's raw type, the others theirs`() {
+        assertEquals("image/x-fuji-raf", FujiPtp.mimeType("DSCF0042.RAF"))
+        assertEquals("image/jpeg", FujiPtp.mimeType("DSCF0042.JPG"))
+        assertEquals("video/quicktime", FujiPtp.mimeType("DSCF0042.MOV"))
+        assertEquals("video/mp4", FujiPtp.mimeType("DSCF0042.MP4"))
+    }
+
+    @Test
+    fun `a raw's jpeg is where its head says`() {
+        val raf = raf(at = 300)
+        assertEquals(300L to JPEG.size, FujiPtp.rafJpegRange(raf))
+        assertArrayEquals(JPEG, FujiPtp.rafEmbeddedJpeg(raf))
+    }
+
+    @Test
+    fun `a head pointing past what was read is searched instead, past the exif thumbnail's end`() {
+        val raf = raf(at = 300, declaredAt = 0x7FFF_FF00)
+        assertArrayEquals(JPEG, FujiPtp.rafEmbeddedJpeg(raf))
+    }
+
+    @Test
+    fun `a raw's jpeg cut short is none, not its thumbnail`() {
+        val raf = raf(at = 300, declaredAt = 0x7FFF_FF00)
+        assertNull(FujiPtp.rafEmbeddedJpeg(raf.copyOf(300 + JPEG.size - 4)))
+    }
+
+    @Test
+    fun `anything else is no raw`() {
+        assertNull(FujiPtp.rafEmbeddedJpeg(JPEG))
+        assertNull(FujiPtp.rafEmbeddedJpeg(ByteArray(0)))
+        assertNull(FujiPtp.rafEmbeddedJpeg("FUJIFILMCCD-RAW".toByteArray()))
+        assertNull(FujiPtp.rafJpegRange(raf(at = 300, declaredLength = 0)))
+        assertNull(FujiPtp.rafJpegRange(raf(at = 300, declaredAt = 10)))
+        // A raw whose head points nowhere and with no JPEG after it.
+        assertNull(FujiPtp.rafEmbeddedJpeg(raf(at = 300, declaredAt = 0x7FFF_FF00).copyOf(300)))
+    }
+
+    @Test
+    fun `the jpeg's end is found past the thumbnail, stuffed bytes and restarts`() {
+        assertEquals(JPEG.size, FujiPtp.jpegEnd(JPEG, 0))
+        assertNull(FujiPtp.jpegEnd(JPEG.copyOf(JPEG.size - 1), 0))
+    }
+
+    @Test
+    fun `a raw's jpeg is read alone, from a 512 byte boundary`() {
+        val raf = raf(at = 1000, tail = 5000)
+        val reads = mutableListOf<Pair<Long, Int>>()
+        val jpeg = FujiPtp.rafJpeg(200) { offset, size ->
+            reads += offset to size
+            raf.copyOfRange(offset.toInt(), minOf(raf.size, offset.toInt() + size))
+        }
+        assertArrayEquals(JPEG, jpeg)
+        assertEquals(0L to 200, reads[0])
+        assertEquals(512L, reads[1].first)
+        assertTrue(reads.all { (offset, size) -> offset + size <= 1000 + JPEG.size })
+    }
+
+    @Test
+    fun `a file that is no raw is read no further than its head`() {
+        val reads = mutableListOf<Long>()
+        assertNull(FujiPtp.rafJpeg(0) { offset, size -> reads += offset; JPEG.copyOf(size) })
+        assertEquals(listOf(0L), reads)
+    }
+
+    @Test
+    fun `the socket is bound and its buffer set before it connects`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            Socket().use { socket ->
+                var boundUnconnected = false
+                FujiPtp.prepare(socket) { boundUnconnected = !it.isConnected && it.receiveBufferSize < FujiPtp.RECEIVE_BUFFER * 2 }
+                assertTrue(boundUnconnected)
+                assertTrue(socket.receiveBufferSize >= FujiPtp.RECEIVE_BUFFER)
+                assertTrue(socket.keepAlive)
+                assertTrue(socket.tcpNoDelay)
+                socket.connect(InetSocketAddress(server.inetAddress, server.localPort), 1_000)
+                assertTrue(socket.isConnected)
+                assertTrue(socket.receiveBufferSize >= FujiPtp.RECEIVE_BUFFER)
+            }
+        }
+    }
+
+    @Test
+    fun `a socket that cannot be bound is not connected past the vpn`() {
+        Socket().use { socket ->
+            val error = runCatching { FujiPtp.prepare(socket) { throw java.net.SocketException("EPERM") } }.exceptionOrNull()
+            assertTrue(error is java.net.SocketException)
+            assertFalse(socket.isConnected)
+        }
+    }
+
+    private fun info(format: Int, name: String) = FujiPtp.ObjectInfo(1, format, 0, 0, 0, name, "")
+
+    /** A RAF: its head, the JPEG at [at] (or where [declaredAt] says), then raw data with an end marker of its own. */
+    private fun raf(at: Int, declaredAt: Int = at, declaredLength: Int = JPEG.size, tail: Int = 64): ByteArray {
+        val bytes = ByteArray(at + JPEG.size + tail) { 0x11 }
+        val head = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        "FUJIFILMCCD-RAW 0201FF383501GFX100S II".toByteArray().copyInto(bytes)
+        bytes.fill(0, 39, 84)
+        head.putInt(84, declaredAt).putInt(88, declaredLength)
+        JPEG.copyInto(bytes, at)
+        bytes[bytes.size - 2] = 0xFF.toByte()
+        bytes[bytes.size - 1] = 0xD9.toByte()
+        return bytes
+    }
+
     private fun string(buffer: ByteBuffer, text: String) {
         buffer.put((text.length + 1).toByte())
         text.forEach { buffer.putChar(it) }
@@ -73,4 +196,15 @@ class FujiPtpTest {
     }
 
     private fun le(size: Int) = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+
+    private companion object {
+        private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
+
+        /** SOI, an APP1 holding a whole thumbnail of its own, a scan with a stuffed FF and a restart, EOI. */
+        val JPEG = bytes(0xFF, 0xD8) +
+            bytes(0xFF, 0xE1, 0x00, 0x0E) + "Exif".toByteArray() + bytes(0, 0, 0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9) +
+            bytes(0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00) +
+            bytes(0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56) +
+            bytes(0xFF, 0xD9)
+    }
 }

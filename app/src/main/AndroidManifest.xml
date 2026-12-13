@@ -8,6 +8,13 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- The camera's Wi-Fi is found and joined only, never used for location. -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="tiramisu" />
+    <!-- A long import goes on with the screen off: the Wi-Fi and the phone kept awake for it. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The camera's pictures another app brought down already, as XApp does, so they are not brought down twice. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />

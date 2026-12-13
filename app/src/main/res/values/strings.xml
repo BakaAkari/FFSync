@@ -23,6 +23,9 @@
     <string name="camera_default_name">Fujifilm camera</string>
     <string name="section_camera_geo">Location and time</string>
     <string name="camera_geo_switch">Send location and time to the camera</string>
+    <string name="section_camera_photos">Photos</string>
+    <string name="camera_raw_switch">Download RAF raws too</string>
+    <string name="camera_raw_explanation">The camera\'s raw files come down beside its JPEGs, into the same folder, or into Download where the phone does not keep raws among its pictures. Turned on, only raws newer than the newest photo already on the phone are new. Each one is many times a JPEG\'s size.</string>
     <string name="camera_geo_interval">Every</string>
     <string name="camera_geo_interval_value">%1$d s</string>
     <string name="camera_geo_explanation">While the camera is on, this phone connects to it and sends the time and its location at this interval, so photos carry where and when they were taken. With the camera off nothing is sent and the location is not read.</string>

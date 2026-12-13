@@ -861,7 +861,8 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun share(uris: List<Uri>, shared: List<CameraPhotos.Photo>) {
         val type = when {
             shared.all { it.isVideo } -> "video/*"
-            shared.none { it.isVideo } -> "image/jpeg"
+            // A RAF beside JPEGs: any image, or the apps that take only JPEGs are offered a raw.
+            shared.none { it.isVideo } -> if (shared.any { it.isRaw }) "image/*" else "image/jpeg"
             else -> "*/*"
         }
         val intent = if (uris.size == 1) {
@@ -981,9 +982,9 @@ class PhotoViewerActivity : ScreenActivity() {
         init {
             image.onTap = { toggleCaption() }
             image.onPinchOut = { showGrid() }
-            // Held, a picture on the phone opens in the editor; a film does not.
+            // Held, a picture on the phone opens in the editor; a film does not, nor a raw, which it cannot save.
             image.onLongPress = {
-                photos.firstOrNull { it.key == key }?.takeUnless { it.isVideo }?.uri?.let { uri ->
+                photos.firstOrNull { it.key == key }?.takeUnless { it.isVideo || it.isRaw }?.uri?.let { uri ->
                     image.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                     editor.launch(PhotoEditorActivity.intent(this@PhotoViewerActivity, uri))
                 }
@@ -1235,7 +1236,8 @@ class PhotoViewerActivity : ScreenActivity() {
                         val bitmap = runCatching {
                             when {
                                 photo.isVideo -> videoFrame(uri, if (large) side else THUMB_SIDE)
-                                large -> largeTile(uri, side)
+                                // The gallery may have no small copy of a raw: cut from its JPEG once and kept.
+                                large || photo.isRaw -> largeTile(uri, side)
                                 else -> thumbnail(uri)
                             }
                         }.getOrNull()
@@ -1307,13 +1309,16 @@ class PhotoViewerActivity : ScreenActivity() {
      * take 160 MB, past what a canvas accepts.
      */
     private fun decode(uri: Uri, longest: Int): Bitmap? = runCatching {
+        // A RAF shows the JPEG inside it: the decoder reads no raw, and the raw is a hundred megabytes.
+        val raf = CameraPhotos.rafJpeg(this, uri)
+        val open = { raf?.inputStream() ?: contentResolver.openInputStream(uri) }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > longest) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        bitmap?.let { rotate(uri, it) }
+        val bitmap = open()?.use { BitmapFactory.decodeStream(it, null, options) }
+        bitmap?.let { rotate(open, it) }
     }.getOrNull()
 
     /**
@@ -1332,8 +1337,8 @@ class PhotoViewerActivity : ScreenActivity() {
     }
 
     /** The camera stores the orientation in EXIF; the pixels are always landscape. */
-    private fun rotate(uri: Uri, bitmap: Bitmap): Bitmap {
-        val degrees = contentResolver.openInputStream(uri)?.use {
+    private fun rotate(open: () -> java.io.InputStream?, bitmap: Bitmap): Bitmap {
+        val degrees = open()?.use {
             when (android.media.ExifInterface(it).getAttributeInt(
                 android.media.ExifInterface.TAG_ORIENTATION, 1,
             )) {

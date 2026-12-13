@@ -58,6 +58,10 @@ object FujifilmCamera {
     fun picturesFolder(context: Context): String =
         "Pictures/${Prefs(context).cameraName.ifEmpty { context.getString(R.string.camera_default_name) }}/"
 
+    /** For a raw the pictures collection will not take. */
+    fun downloadsFolder(context: Context): String =
+        "Download/${Prefs(context).cameraName.ifEmpty { context.getString(R.string.camera_default_name) }}/"
+
     /** How the camera knows this phone: written at every connection and sent when joining its Wi-Fi. */
     fun phoneName(context: Context): String =
         android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME)

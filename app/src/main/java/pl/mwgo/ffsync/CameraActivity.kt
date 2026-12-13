@@ -98,6 +98,8 @@ class CameraActivity : ScreenActivity() {
             }
         }
         binding.intervalLayout.isEnabled = prefs.cameraGeoEnabled
+        binding.rawSwitch.isChecked = prefs.cameraRaw
+        binding.rawSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraRaw = checked }
     }
 
     override fun onResume() {
