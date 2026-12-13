@@ -26,19 +26,21 @@ val canSignRelease = releaseStore != null &&
     releaseKeyPassword != null
 
 android {
+    // The code keeps upstream's package; only the installed app has an id of its own.
     namespace = "pl.mwgo.ffsync"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "pl.mwgo.ffsync"
+        applicationId = "io.github.bakaakari.ffsync"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2-gfx"
     }
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -58,6 +60,11 @@ android {
     }
 
     buildTypes {
+        // Installed beside the signed release, under its own name, see src/debug.
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

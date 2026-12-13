@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">FFSync</string>
+    <string name="app_name" translatable="false">FFSync</string>
 
     <string name="section_permissions">Permissions</string>
     <string name="permission_notifications">Notifications</string>
@@ -187,4 +187,28 @@
     <string name="film_acros">Fine black and white with rich greys</string>
     <string name="film_acros_ye">Black and white, a yellow filter darkening blue a little</string>
     <string name="film_acros_r">Black and white, a red filter for dark skies and hard light</string>
+    <string name="photos_step_reconnecting">Joining the camera\'s Wi-Fi again…</string>
+    <string name="photos_step_reconnecting_count">Connection lost, joining again… %1$d of %2$d</string>
+    <string name="photos_downloading_detail">Downloading %1$d of %2$d… %3$s</string>
+    <string name="photos_downloading_one">Downloading %1$s… %2$s</string>
+    <string name="photos_transfer_note">%1$d of %2$d · %3$s</string>
+    <string name="section_diagnostics">Diagnostics</string>
+    <string name="diagnostics_explanation">The last steps of the camera link and of downloads, kept only in memory. The copy leaves out the Wi-Fi passphrase and blurs addresses and places.</string>
+    <string name="diagnostics_show">Show diagnostics</string>
+    <string name="diagnostics_hide">Hide diagnostics</string>
+    <string name="diagnostics_copy">Copy diagnostics</string>
+    <string name="diagnostics_copied">Diagnostics copied</string>
+    <string name="diagnostics_bluetooth">Bluetooth: %1$s</string>
+    <string name="diagnostics_bluetooth_ready">connected</string>
+    <string name="diagnostics_bluetooth_connecting">connecting</string>
+    <string name="diagnostics_bluetooth_off">not connected</string>
+    <string name="diagnostics_location">Last location sent: %1$s</string>
+    <string name="diagnostics_location_seconds">%1$s ±%2$d m, %3$d s ago</string>
+    <string name="diagnostics_location_minutes">%1$s ±%2$d m, %3$d min ago</string>
+    <string name="diagnostics_none">none</string>
+    <string name="diagnostics_wifi">Camera Wi-Fi: %1$s</string>
+    <string name="diagnostics_wifi_idle">not joined</string>
+    <string name="diagnostics_wifi_ready">joined, session open</string>
+    <string name="diagnostics_transfer">Transfer: %1$s</string>
+    <string name="diagnostics_transfer_file">%1$s, %2$d of %3$d · %4$s</string>
 </resources>

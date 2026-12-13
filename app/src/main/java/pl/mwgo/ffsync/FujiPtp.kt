@@ -117,6 +117,11 @@ class FujiPtp private constructor(private val socket: Socket) {
         runCatching { socket.close() }
     }
 
+    /** The connection cut without closing the session first: for one already dead, whose reply would only be waited out. */
+    fun abort() {
+        runCatching { socket.close() }
+    }
+
     private fun readU32(): Int = Integer.reverseBytes(input.readInt())
 
     private fun readU16(): Int = java.lang.Short.reverseBytes(input.readShort()).toInt() and 0xFFFF

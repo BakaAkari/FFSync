@@ -18,6 +18,7 @@ object GeoLog {
 
     fun add(context: Context, text: String) {
         Log.i(Prefs.TAG, text)
+        Diagnostics.add(text)
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         runCatching {
             synchronized(this) {

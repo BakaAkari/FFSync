@@ -1,8 +1,16 @@
 package pl.mwgo.ffsync
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import pl.mwgo.ffsync.CameraTransfer.Decision
 import pl.mwgo.ffsync.CameraTransfer.Next
+import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.concurrent.CancellationException
 
 class CameraTransferTest {
 
@@ -44,4 +52,181 @@ class CameraTransferTest {
         // Without a size a film is read until the camera has nothing more.
         assertEquals(Next.MORE, CameraTransfer.afterChunk(true, 1_000, 1_000, 0))
     }
+
+    // region Getting back on a dropped link
+
+    @Test
+    fun `joins again twice, waiting longer the second time, then gives up`() {
+        assertEquals(1_500L, CameraTransfer.reconnectDelay(1))
+        assertEquals(3_000L, CameraTransfer.reconnectDelay(2))
+        assertNull(CameraTransfer.reconnectDelay(3))
+        assertNull(CameraTransfer.reconnectDelay(0))
+        assertEquals(2, CameraTransfer.MAX_RECONNECTS)
+    }
+
+    @Test
+    fun `a dropped link is transient`() {
+        assertTrue(CameraTransfer.transient(null))
+        assertTrue(CameraTransfer.transient(SocketTimeoutException("Read timed out")))
+        assertTrue(CameraTransfer.transient(SocketException("Software caused connection abort")))
+        assertTrue(CameraTransfer.transient(java.io.EOFException()))
+        assertTrue(CameraTransfer.transient(IOException("no session")))
+        assertTrue(CameraTransfer.transient(RuntimeException("wrapped", SocketException("Connection reset"))))
+    }
+
+    @Test
+    fun `the camera refusing, a stop, or Android forbidding the socket is not`() {
+        assertFalse(CameraTransfer.transient(FujiPtp.PtpException("GetPartialObject 0x2009", 0x2009)))
+        assertFalse(CameraTransfer.transient(CancellationException("stopped")))
+        assertFalse(CameraTransfer.transient(SecurityException("no permission")))
+        assertFalse(CameraTransfer.transient(SocketException("bindSocket failed: EPERM (Operation not permitted)")))
+        assertFalse(CameraTransfer.transient(IOException("connect failed", SocketException("EACCES (Permission denied)"))))
+        assertFalse(CameraTransfer.transient(IllegalStateException("MediaStore refused DSCF0001.JPG")))
+        assertFalse(CameraTransfer.transient(RuntimeException("wrapped", SecurityException("lockdown"))))
+    }
+
+    private fun after(
+        error: Throwable? = SocketTimeoutException(),
+        stopped: Boolean = false,
+        stale: Boolean = false,
+        sessionWanted: Boolean = true,
+        recovering: Boolean = false,
+        reconnects: Int = 0,
+    ) = CameraTransfer.afterFailure(error, stopped, stale, sessionWanted, recovering, reconnects)
+
+    @Test
+    fun `the first transient failure joins again, counting the attempts`() {
+        assertEquals(Decision.Reconnect(1, 1_500), after())
+        assertEquals(Decision.Reconnect(2, 3_000), after(reconnects = 1))
+        assertEquals(Decision.Reconnect(1, 1_500), after(error = null))
+        assertEquals(Decision.GiveUp, after(reconnects = 2))
+    }
+
+    @Test
+    fun `a transfer failing while a join again is under way waits for it`() {
+        assertEquals(Decision.Wait, after(recovering = true))
+        assertEquals(Decision.Wait, after(recovering = true, reconnects = 2))
+        assertEquals(Decision.GiveUp, after(error = FujiPtp.PtpException("refused"), recovering = true))
+    }
+
+    @Test
+    fun `one from a session already ended goes on only if another is wanted`() {
+        assertEquals(Decision.Wait, after(error = IOException("session ended"), stale = true))
+        assertEquals(Decision.Wait, after(error = FujiPtp.PtpException("refused"), stale = true))
+        assertEquals(Decision.GiveUp, after(stale = true, sessionWanted = false))
+    }
+
+    @Test
+    fun `nothing is retried once stopped or for good`() {
+        assertEquals(Decision.GiveUp, after(stopped = true))
+        assertEquals(Decision.GiveUp, after(stopped = true, stale = true))
+        assertEquals(Decision.GiveUp, after(stopped = true, recovering = true))
+        assertEquals(Decision.GiveUp, after(error = SecurityException()))
+        assertEquals(Decision.GiveUp, after(error = CancellationException()))
+    }
+
+    @Test
+    fun `an import carries on from the next picture still on the card`() {
+        val keys = listOf("a", "b", "c", "d")
+        assertEquals(0, CameraTransfer.nextListed(keys, 0, setOf("a", "b", "c", "d")))
+        assertEquals(2, CameraTransfer.nextListed(keys, 2, setOf("a", "b", "c", "d")))
+        // Deleted on the camera while the Wi-Fi was down.
+        assertEquals(3, CameraTransfer.nextListed(keys, 1, setOf("a", "d")))
+        assertEquals(4, CameraTransfer.nextListed(keys, 1, setOf("a")))
+        assertEquals(4, CameraTransfer.nextListed(keys, 4, setOf("a", "b", "c", "d")))
+        assertEquals(4, CameraTransfer.nextListed(keys, 0, emptySet()))
+        assertEquals(0, CameraTransfer.nextListed(keys, -3, setOf("a")))
+        // Brought down meanwhile, as one opened in the viewer.
+        assertEquals(2, CameraTransfer.nextListed(keys, 0, setOf("a", "b", "c"), done = setOf("a", "b")))
+        assertEquals(0, CameraTransfer.nextListed(emptyList(), 0, setOf("a")))
+    }
+
+    // endregion
+
+    // region Progress
+
+    @Test
+    fun `the speed is over the last few seconds`() {
+        val speed = CameraTransfer.Speed(windowMs = 3_000)
+        assertEquals(0.0, speed.add(0, 0), 0.0)
+        assertEquals(1_000_000.0, speed.add(1_000, 1_000_000), 1e-6)
+        assertEquals(1_000_000.0, speed.add(2_000, 2_000_000), 1e-6)
+        // Faster now: the start drops out of the window.
+        speed.add(3_000, 6_000_000)
+        speed.add(4_000, 10_000_000)
+        assertEquals(3_000_000.0, speed.add(5_000, 11_000_000), 1e-6)
+    }
+
+    @Test
+    fun `a resumed download counts only what came this time`() {
+        val speed = CameraTransfer.Speed()
+        speed.add(10_000, 40_000_000)
+        assertEquals(2_000_000.0, speed.add(10_500, 41_000_000), 1e-6)
+    }
+
+    @Test
+    fun `a speed going backwards starts over, and no time passed is no speed`() {
+        val speed = CameraTransfer.Speed()
+        speed.add(0, 5_000_000)
+        speed.add(1_000, 6_000_000)
+        assertEquals(0.0, speed.add(1_500, 1_000), 0.0)
+        val same = CameraTransfer.Speed()
+        same.add(100, 0)
+        assertEquals(0.0, same.add(100, 500), 0.0)
+    }
+
+    @Test
+    fun `progress is shown at most every interval`() {
+        val throttle = CameraTransfer.Throttle(300)
+        assertTrue(throttle.due(0))
+        assertFalse(throttle.due(100))
+        assertFalse(throttle.due(299))
+        assertTrue(throttle.due(300))
+        assertFalse(throttle.due(500))
+        assertTrue(throttle.due(10_000))
+    }
+
+    private fun progress(done: Long, total: Long, speed: Double = 0.0, index: Int = 0, count: Int = 1) =
+        TransferProgress("DSCF0001.RAF", done, total, speed, index, count)
+
+    @Test
+    fun `progress reads as a share and a speed`() {
+        assertEquals("45% · 12.4 MB/s", CameraTransfer.describe(progress(45, 100, 12_400_000.0)))
+        assertEquals("48.2 MB · 12.4 MB/s", CameraTransfer.describe(progress(48_200_000, 0, 12_400_000.0)))
+        assertEquals("0%", CameraTransfer.describe(progress(0, 120_000_000)))
+        assertEquals("0.0 MB", CameraTransfer.describe(progress(0, 0)))
+        assertEquals("100% · 0.5 MB/s", CameraTransfer.describe(progress(130, 100, 500_000.0)))
+    }
+
+    @Test
+    fun `the share of a file is never past its ends`() {
+        assertEquals(0, CameraTransfer.percent(progress(10, 0)))
+        assertEquals(0, CameraTransfer.percent(progress(-5, 100)))
+        assertEquals(99, CameraTransfer.percent(progress(99_999, 100_000)))
+        assertEquals(100, CameraTransfer.percent(progress(200, 100)))
+    }
+
+    @Test
+    fun `the share of an import counts the file under way by its part`() {
+        assertEquals(0, CameraTransfer.overallPercent(progress(0, 100, index = 0, count = 4)))
+        assertEquals(37, CameraTransfer.overallPercent(progress(50, 100, index = 1, count = 4)))
+        assertEquals(100, CameraTransfer.overallPercent(progress(100, 100, index = 3, count = 4)))
+        assertEquals(50, CameraTransfer.overallPercent(progress(0, 0, index = 1, count = 2)))
+        assertEquals(0, CameraTransfer.overallPercent(progress(50, 100, index = 0, count = 0)))
+    }
+
+    @Test
+    fun `megabytes are decimal, written the same in every language`() {
+        val default = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals("12.4 MB", CameraTransfer.megabytes(12_400_000.0))
+        } finally {
+            java.util.Locale.setDefault(default)
+        }
+        assertEquals("0.0 MB", CameraTransfer.megabytes(0.0))
+        assertEquals("1048.6 MB", CameraTransfer.megabytes(1_048_576_000.0))
+    }
+
+    // endregion
 }

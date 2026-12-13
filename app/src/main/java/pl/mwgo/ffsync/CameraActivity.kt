@@ -100,6 +100,14 @@ class CameraActivity : ScreenActivity() {
         binding.intervalLayout.isEnabled = prefs.cameraGeoEnabled
         binding.rawSwitch.isChecked = prefs.cameraRaw
         binding.rawSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraRaw = checked }
+        binding.diagnosticsHeader.setOnClickListener { openDiagnostics(!diagnosticsOpen) }
+        binding.diagnosticsCopy.setOnClickListener { copyDiagnostics() }
+        openDiagnostics(savedInstanceState?.getBoolean(STATE_DIAGNOSTICS) == true)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_DIAGNOSTICS, diagnosticsOpen)
     }
 
     override fun onResume() {
@@ -114,12 +122,77 @@ class CameraActivity : ScreenActivity() {
             ContextCompat.RECEIVER_EXPORTED,
         )
         refresh()
+        if (diagnosticsOpen) binding.root.post(diagnosticsTick)
     }
 
     override fun onPause() {
         super.onPause()
         unregisterReceiver(linkReceiver)
+        binding.root.removeCallbacks(diagnosticsTick)
     }
+
+    // region Diagnostics
+
+    private var diagnosticsOpen = false
+
+    /** Ages and speeds move on their own: the open card is redrawn every second. */
+    private val diagnosticsTick: Runnable = object : Runnable {
+        override fun run() {
+            binding.diagnosticsSummary.text = diagnosticsSummary()
+            binding.root.postDelayed(this, DIAGNOSTICS_TICK_MS)
+        }
+    }
+
+    private fun openDiagnostics(open: Boolean) {
+        diagnosticsOpen = open
+        binding.diagnosticsCard.visibility = if (open) View.VISIBLE else View.GONE
+        binding.diagnosticsChevron.rotation = if (open) 180f else 0f
+        binding.diagnosticsHeader.contentDescription = getString(if (open) R.string.diagnostics_hide else R.string.diagnostics_show)
+        binding.root.removeCallbacks(diagnosticsTick)
+        if (open) binding.root.post(diagnosticsTick)
+    }
+
+    private fun diagnosticsSummary(): String {
+        val none = getString(R.string.diagnostics_none)
+        val bluetooth = getString(
+            when {
+                CameraLinkService.instance?.ready == true -> R.string.diagnostics_bluetooth_ready
+                CameraLinkService.running -> R.string.diagnostics_bluetooth_connecting
+                else -> R.string.diagnostics_bluetooth_off
+            }
+        )
+        val fix = Diagnostics.lastFix?.let { fix ->
+            val age = Diagnostics.ageSeconds(fix)
+            val provider = fix.provider ?: "?"
+            val accuracy = kotlin.math.round(fix.accuracyM).toInt()
+            if (age < 120) getString(R.string.diagnostics_location_seconds, provider, accuracy, age.toInt())
+            else getString(R.string.diagnostics_location_minutes, provider, accuracy, (age / 60).toInt())
+        } ?: none
+        val wifi = when (val state = CameraPhotos.state) {
+            is CameraPhotos.State.Idle -> getString(R.string.diagnostics_wifi_idle)
+            is CameraPhotos.State.Busy -> state.detail ?: getString(state.step)
+            is CameraPhotos.State.Ready -> getString(R.string.diagnostics_wifi_ready)
+            is CameraPhotos.State.Failed -> state.reason
+        }
+        val transfer = CameraPhotos.progress?.let {
+            getString(R.string.diagnostics_transfer_file, it.filename, it.fileIndex + 1, it.fileCount, CameraTransfer.describe(it))
+        } ?: none
+        return listOf(
+            getString(R.string.diagnostics_bluetooth, bluetooth),
+            getString(R.string.diagnostics_location, fix),
+            getString(R.string.diagnostics_wifi, wifi),
+            getString(R.string.diagnostics_transfer, transfer),
+        ).joinToString("\n")
+    }
+
+    private fun copyDiagnostics() {
+        val report = Diagnostics.report(this, diagnosticsSummary())
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(getString(R.string.section_diagnostics), report))
+        android.widget.Toast.makeText(this, R.string.diagnostics_copied, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    // endregion
 
     private fun refresh() {
         row(hasBluetooth(), binding.bluetoothState, binding.bluetoothButton)
@@ -268,5 +341,10 @@ class CameraActivity : ScreenActivity() {
     ) {
         state.setText(if (granted) R.string.permission_granted else R.string.permission_missing)
         button.setText(if (granted) R.string.permission_open_settings else R.string.permission_grant)
+    }
+
+    private companion object {
+        const val STATE_DIAGNOSTICS = "diagnostics"
+        const val DIAGNOSTICS_TICK_MS = 1_000L
     }
 }

@@ -292,7 +292,8 @@ object FujifilmCamera {
     }
 
     const val CHANNEL = "fujifilm_camera"
-    const val ACTION_SCAN = "pl.mwgo.ffsync.CAMERA_SCAN"
+    /** Of the installed app, not of the code: a debug build beside the release gets its own scan results. */
+    const val ACTION_SCAN = BuildConfig.APPLICATION_ID + ".CAMERA_SCAN"
     private const val REQUEST_SCAN = 41
     const val NOTIFICATION_ID = 40
     private const val REQUEST_OPEN = 40

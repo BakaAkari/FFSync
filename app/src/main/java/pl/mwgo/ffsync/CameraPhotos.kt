@@ -52,6 +52,17 @@ object CameraPhotos {
     var importing: Pair<Int, Int>? = null
         private set
 
+    /** The picture coming down, by import or on its own; null between pictures. */
+    @Volatile var progress: TransferProgress? = null
+        private set
+
+    /** Called on the main thread as [progress] moves, a few times a second: lighter than [onChange]. */
+    var onProgress: (() -> Unit)? = null
+
+    /** Joining the camera's Wi-Fi again after it dropped mid-transfer, which goes on once back. */
+    val reconnecting: Boolean
+        get() = recovering
+
     /** Whether the camera's Wi-Fi is in use, which keeps the camera counted as on. */
     val active: Boolean
         get() = importing != null || state is State.Busy || state is State.Ready
@@ -76,17 +87,23 @@ object CameraPhotos {
 
     /** Previews newest first: the ones just scrolled to matter most. */
     private fun onWorker(priority: Int = URGENT, block: () -> Unit) {
+        val issued = generation
         worker.execute(Job(priority, order.incrementAndGet()) {
             try {
                 block()
             } catch (error: java.net.SocketTimeoutException) {
                 // A reply that never came leaves the stream out of step: start over next time.
                 Log.w(Prefs.TAG, "The camera stopped answering", error)
-                main.post { fail(appContext?.getString(R.string.photos_camera_silent) ?: "") }
+                main.post {
+                    // That session is over already, and was told so.
+                    if (issued != generation) return@post
+                    if (transfers > 0 && carryOn(error, issued, stoppable = false)) return@post
+                    fail(appContext?.getString(R.string.photos_camera_silent) ?: "")
+                }
             }
         })
     }
-    private var ptp: FujiPtp? = null
+    @Volatile private var ptp: FujiPtp? = null
     private var network: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var appContext: Context? = null
@@ -99,6 +116,14 @@ object CameraPhotos {
     /** Counts the sessions ended, so an answer meant for an earlier one is dropped. */
     @Volatile
     private var generation = 0
+
+    /** Main thread: pictures being brought down, queued or reading; the session is not left at rest under them. */
+    private var transfers = 0
+    /** Main thread: from a transfer's link dropping until the session is back or given up, see [carryOn]. */
+    private var recovering = false
+    /** Main thread: joins again since the last picture that came down whole. */
+    private var reconnects = 0
+    private val rejoin = Runnable { appContext?.let(::start) }
 
     // region Session
 
@@ -122,6 +147,15 @@ object CameraPhotos {
             else -> Unit
         }
         waiting.add(then to otherwise)
+        start(app)
+    }
+
+    /**
+     * The camera's Wi-Fi started over Bluetooth, then joined. Started anew after
+     * a drop too: a camera spoken to over PTP again without being woken over
+     * Bluetooth first answers 0x2009 to everything.
+     */
+    private fun start(app: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             fail(app.getString(R.string.photos_needs_android_10))
             return
@@ -135,7 +169,7 @@ object CameraPhotos {
         }
         if (link == null) {
             // Without Bluetooth the camera may still be waiting on its Wi-Fi, as after a session cut short.
-            Log.i(Prefs.TAG, "No Bluetooth link, trying the camera's Wi-Fi as it was last")
+            Diagnostics.note("No Bluetooth link, trying the camera's Wi-Fi as it was last")
             join(app, saved!!, SAVED_JOIN_TIMEOUT_MS)
             return
         }
@@ -165,6 +199,7 @@ object CameraPhotos {
         hidden: Boolean = wifi.passphrase.isNotEmpty(),
     ) {
         update(State.Busy(R.string.photos_step_join))
+        Diagnostics.note("Joining the camera's Wi-Fi ${wifi.ssid}${if (hidden) ", hidden" else ""}")
         val attempt = generation
         val specifier = WifiNetworkSpecifier.Builder()
             .setSsid(wifi.ssid)
@@ -180,7 +215,7 @@ object CameraPhotos {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(available: Network) {
-                Log.i(Prefs.TAG, "Joined the camera's Wi-Fi${if (hidden) ", hidden" else ""}")
+                Diagnostics.note("Joined the camera's Wi-Fi${if (hidden) ", hidden" else ""}")
                 network = available
                 main.post { if (attempt == generation) hold(context) }
                 onWorker { open(context, available) }
@@ -190,6 +225,7 @@ object CameraPhotos {
                 main.post {
                     if (attempt != generation || networkCallback !== this) return@post
                     networkCallback = null
+                    Diagnostics.note("The camera's Wi-Fi not found${if (hidden) " as hidden" else ""}")
                     if (hidden) {
                         Log.i(Prefs.TAG, "The camera's Wi-Fi not found as hidden, looking for it as visible")
                         join(context, wifi, timeoutMs, hidden = false)
@@ -200,7 +236,13 @@ object CameraPhotos {
             }
 
             override fun onLost(lost: Network) {
-                if (lost == network) main.post { close() }
+                if (lost != network) return
+                main.post {
+                    if (attempt != generation) return@post
+                    Diagnostics.note("Lost the camera's Wi-Fi")
+                    // Under a transfer it is joined again; the transfer's own read fails meanwhile and waits for that.
+                    if (transfers == 0 || !carryOn(null, attempt, stoppable = true)) close()
+                }
             }
         }
         networkCallback = callback
@@ -215,12 +257,20 @@ object CameraPhotos {
     private fun open(context: Context, available: Network) {
         val attempt = generation
         val session = try {
-            connectWithRetries(context, available)
+            connectWithRetries(context, available, attempt)
         } catch (error: Exception) {
+            if (attempt != generation) return
             Log.w(Prefs.TAG, "Camera session failed", error)
-            main.post { fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
+            Diagnostics.note("Camera session failed: ${describe(error)}")
+            main.post { if (attempt == generation) fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
             return
         }
+        // Ended while it opened: nobody would close it.
+        if (attempt != generation) {
+            session.close()
+            return
+        }
+        Diagnostics.note("Camera session open")
         ptp = session
         deleteRefused = false
         session.trace = { Log.d(Prefs.TAG, "PTP $it") }
@@ -254,18 +304,20 @@ object CameraPhotos {
         main.post { if (attempt == generation) ready(context) }
     }
 
-    private fun connectWithRetries(context: Context, available: Network): FujiPtp {
+    private fun connectWithRetries(context: Context, available: Network, attempt: Int): FujiPtp {
         val name = FujifilmCamera.phoneName(context)
         val deadline = System.currentTimeMillis() + CONNECT_WINDOW_MS
         var last: Exception? = null
         while (System.currentTimeMillis() < deadline) {
+            if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
             try {
                 return FujiPtp.open(name, bind = { socket ->
                     available.bindSocket(socket)
-                    Log.i(Prefs.TAG, "Socket bound to the camera's network $available")
+                    Diagnostics.note("Socket bound to the camera's network $available")
                 })
             } catch (error: Exception) {
                 last = error
+                Diagnostics.note("No PTP session yet: ${describe(error)}")
                 Thread.sleep(if (error is FujiPtp.PtpException) 500 else 1_000)
             }
         }
@@ -283,7 +335,7 @@ object CameraPhotos {
         val count = session.getPropertyInt(FujiPtp.DPC_OBJECT_COUNT)
         val raw = session.getProperty(FujiPtp.DPC_OBJECT_HANDLES)
         var handles = FujiPtp.parseHandles(raw)
-        Log.i(Prefs.TAG, "Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
+        Diagnostics.note("Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
         if (handles.isEmpty() && count > 0) handles = (1..count).toList()
         val info = { handle: Int ->
             if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
@@ -443,6 +495,8 @@ object CameraPhotos {
     }
 
     private fun ready(context: Context) {
+        if (recovering) Diagnostics.note("Back on the camera's Wi-Fi, carrying on")
+        recovering = false
         update(State.Ready)
         val run = waiting
         waiting = mutableListOf()
@@ -452,11 +506,13 @@ object CameraPhotos {
 
     private fun fail(reason: String) {
         Log.w(Prefs.TAG, "Camera pictures: $reason")
+        Diagnostics.add("Failed: $reason")
         val dropped = waiting
         waiting = mutableListOf()
+        endRecovery()
         release()
         update(State.Failed(reason))
-        if (downloading) finishImport(0)
+        if (downloading) finishImport()
         dropped.forEach { it.second() }
     }
 
@@ -465,30 +521,89 @@ object CameraPhotos {
         if (state is State.Failed) update(State.Idle)
     }
 
+    /** Left on purpose, or at rest: never joined again on its own. */
     fun close() {
         if (state is State.Idle) return
+        Diagnostics.add("Left the camera's Wi-Fi")
         val dropped = waiting
         waiting = mutableListOf()
+        endRecovery()
         release()
         update(State.Idle)
+        if (downloading) finishImport()
         dropped.forEach { it.second() }
     }
 
     private val stalled = Runnable { fail(appContext?.getString(R.string.photos_wifi_failed) ?: "") }
 
-    private fun release() {
+    /**
+     * Main thread: what follows a transfer failing with [error], null for the
+     * camera's Wi-Fi lost, in the session numbered [issued]. True when it goes
+     * on in the next session, which is then on its way: the transfer only waits
+     * for it with [connect]. The first to fail starts it, see [reconnect].
+     */
+    private fun carryOn(error: Throwable?, issued: Int, stoppable: Boolean): Boolean {
+        if (appContext == null) return false
+        val decision = CameraTransfer.afterFailure(
+            error,
+            stopped = stoppable && stopping,
+            stale = issued != generation,
+            sessionWanted = state is State.Busy || state is State.Ready,
+            recovering = recovering,
+            reconnects = reconnects,
+        )
+        if (decision is CameraTransfer.Decision.Reconnect) reconnect(decision, error)
+        if (decision == CameraTransfer.Decision.GiveUp && error != null && issued == generation) {
+            Diagnostics.note("Not joining again after ${describe(error)}, $reconnects of ${CameraTransfer.MAX_RECONNECTS} used")
+        }
+        return decision != CameraTransfer.Decision.GiveUp
+    }
+
+    /**
+     * The dead session let go, keeping the phone awake and what waits for it,
+     * then after a short pause started over from Bluetooth. Partial files stay.
+     */
+    private fun reconnect(decision: CameraTransfer.Decision.Reconnect, cause: Throwable?) {
+        val app = appContext ?: return
+        reconnects = decision.attempt
+        recovering = true
+        Diagnostics.note(
+            "Camera link dropped (${cause?.let(::describe) ?: "Wi-Fi lost"}), joining again " +
+                "${decision.attempt} of ${CameraTransfer.MAX_RECONNECTS} in ${decision.delayMs} ms",
+        )
+        release(dropped = true)
+        val detail = app.getString(R.string.photos_step_reconnecting_count, decision.attempt, CameraTransfer.MAX_RECONNECTS)
+        update(State.Busy(R.string.photos_step_reconnecting, detail))
+        main.postDelayed(rejoin, decision.delayMs)
+    }
+
+    private fun endRecovery() {
+        main.removeCallbacks(rejoin)
+        recovering = false
+        reconnects = 0
+    }
+
+    private fun describe(error: Throwable): String = "${error.javaClass.simpleName}: ${error.message}"
+
+    /**
+     * [dropped] for a link being recovered from: the dead session is not said
+     * goodbye to, which would wait out a reply, and the phone stays awake for
+     * the pause before joining again.
+     */
+    private fun release(dropped: Boolean = false) {
         generation++
         main.removeCallbacks(rest)
         val session = ptp
         ptp = null
-        onWorker { session?.close() }
+        onWorker { if (dropped) session?.abort() else session?.close() }
         networkCallback?.let { callback ->
             runCatching { appContext?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
         }
         networkCallback = null
         network = null
         cameraPhotos = emptyList()
-        letGo()
+        progress = null
+        if (!dropped) letGo()
     }
 
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
@@ -540,7 +655,7 @@ object CameraPhotos {
      */
     private fun scheduleRest() {
         main.removeCallbacks(rest)
-        if (importing == null) main.postDelayed(rest, if (held) HELD_REST_MS else REST_MS)
+        if (importing == null && transfers == 0 && !recovering) main.postDelayed(rest, if (held) HELD_REST_MS else REST_MS)
     }
 
     private fun update(new: State) {
@@ -556,6 +671,11 @@ object CameraPhotos {
     private fun changed() {
         onChange?.invoke()
         CameraLinkService.instance?.photosChanged()
+    }
+
+    private fun progressed() {
+        onProgress?.invoke()
+        CameraLinkService.instance?.progressChanged()
     }
 
     // endregion
@@ -594,42 +714,73 @@ object CameraPhotos {
         stopping = false
         downloading = true
         importDone = done
-        connect(app, otherwise = { if (downloading) finishImport(0) }) {
+        connect(app, otherwise = { if (downloading) finishImport() }) {
             val deletedHere = History(app).skipped()
             val fresh = photos(app).filter { it.handle != null && it.uri == null && it.key !in deletedHere }
             // Nothing left to bring down: the camera's Wi-Fi is left at once, giving the phone its own back,
             // unless the gallery still wants the previews of what is only on the camera; it leaves at rest.
             if (fresh.isEmpty() || stopping) {
-                finishImport(0)
+                finishImport()
                 if (!previewsFirst || stopping) close()
                 return@connect
             }
             // Asked for here, the previews go ahead of the first picture; the grid asks only once laid out again.
             if (previewsFirst) fresh.forEach { thumbnail(app, it) {} }
-            importing = 0 to fresh.size
+            val run = Batch(fresh.map { it.key })
+            batch = run
             main.removeCallbacks(rest)
-            changed()
-            var imported = 0
-            var newest = 0L
-            var oldest = Long.MAX_VALUE
-            fresh.forEachIndexed { index, photo ->
-                fetchOnWorker(app, photo, stoppable = true, priority = IMPORT) { uri ->
-                    if (uri != null) {
-                        imported++
-                        newest = maxOf(newest, photo.taken)
-                        oldest = minOf(oldest, photo.taken)
-                    }
-                    importing = (index + 1) to fresh.size
-                    if (index == fresh.lastIndex) {
-                        if (imported > 0) rememberSync(app, newest, oldest)
-                        importing = null
-                        finishImport(imported)
-                        close()
-                    } else {
-                        changed()
-                    }
-                }
+            importNext(app, run)
+        }
+    }
+
+    /** An import under way, by key: what is left of it is found again in a new session, whose handles differ. */
+    private class Batch(val keys: List<String>) {
+        var next = 0
+        var imported = 0
+        var newest = 0L
+        var oldest = Long.MAX_VALUE
+    }
+
+    private var batch: Batch? = null
+
+    /**
+     * Main thread: one picture after the other, so a drop finds the import at a
+     * known picture, carried on from its partial file once the Wi-Fi is back.
+     * Pictures gone from the card meanwhile are passed over.
+     */
+    private fun importNext(app: Context, run: Batch) {
+        if (batch !== run) return
+        // A picture finished just as the link dropped: the rest wait for the camera's Wi-Fi to be back.
+        if (state !is State.Ready) {
+            connect(app) { importNext(app, run) }
+            return
+        }
+        val address = Prefs(app).cameraAddress
+        val listed = cameraPhotos.associateBy { key(address, it) }
+        run.next = CameraTransfer.nextListed(run.keys, run.next, listed.keys)
+        importing = run.next to run.keys.size
+        if (run.next >= run.keys.size || stopping) {
+            finishImport()
+            close()
+            return
+        }
+        changed()
+        val key = run.keys[run.next]
+        val info = listed.getValue(key)
+        val photo = Photo(key, info.handle, info.filename, taken(info.captureDate), null)
+        fetchOnWorker(app, photo, stoppable = true, priority = IMPORT, position = run.next to run.keys.size) { uri, retry ->
+            if (batch !== run) return@fetchOnWorker
+            if (retry) {
+                connect(app) { importNext(app, run) }
+                return@fetchOnWorker
             }
+            if (uri != null) {
+                run.imported++
+                run.newest = maxOf(run.newest, photo.taken)
+                run.oldest = minOf(run.oldest, photo.taken)
+            }
+            run.next++
+            importNext(app, run)
         }
     }
 
@@ -641,10 +792,10 @@ object CameraPhotos {
     fun stopImport() {
         if (!downloading) return
         stopping = true
-        if (importing == null) {
-            // Still starting the camera's Wi-Fi or joining it: nothing to finish, end it all.
+        // Still starting the camera's Wi-Fi, joining it, or joining it again: nothing to finish, end it all.
+        if (importing == null || recovering) {
             close()
-            finishImport(0)
+            if (downloading) finishImport()
         }
     }
 
@@ -653,13 +804,20 @@ object CameraPhotos {
         private set
     private var importDone: ((Int, Boolean) -> Unit)? = null
 
-    private fun finishImport(imported: Int) {
+    /** Told once, however the import ended: done, stopped, failed or left. */
+    private fun finishImport() {
+        val run = batch
+        batch = null
+        if (run != null && run.imported > 0) appContext?.let { rememberSync(it, run.newest, run.oldest) }
         val done = importDone
         importDone = null
         downloading = false
         importing = null
+        progress = null
         changed()
-        done?.invoke(imported, stopping)
+        val stopped = stopping
+        stopping = false
+        done?.invoke(run?.imported ?: 0, stopped)
     }
 
     @Volatile
@@ -698,8 +856,10 @@ object CameraPhotos {
             // Its handle always from this session: one from an earlier session, before the Wi-Fi dropped, may name another file now.
             val current = photos(app).firstOrNull { it.key == photo.key && it.handle != null }
                 ?: return@connect done(null)
-            fetchOnWorker(app, current) { uri ->
-                if (importing == null) update(State.Ready)
+            fetchOnWorker(app, current) { uri, retry ->
+                // Asked again once the camera's Wi-Fi is back, for the handle it has then.
+                if (retry) return@fetchOnWorker fetch(app, photo, done)
+                if (importing == null && state is State.Ready) update(State.Ready)
                 scheduleRest()
                 done(uri)
             }
@@ -731,7 +891,10 @@ object CameraPhotos {
         History(app).trash(photo.key, photo.filename, photo.taken, kept)
         if (handle != null && state is State.Ready) {
             cameraPhotos = cameraPhotos.filter { it.handle != handle }
+            val issued = generation
+            // Never in a later session: the same handle may name another picture there.
             if (!deleteRefused) onWorker {
+                if (issued != generation) return@onWorker
                 val answer = runCatching { ptp?.transact(FujiPtp.OC_DELETE_OBJECT, handle)?.code }
                 Log.i(Prefs.TAG, "Deleted ${photo.filename} on the camera: ${answer.getOrNull()?.let { "0x%04X".format(it) } ?: answer.exceptionOrNull()}")
                 if (answer.getOrNull() == FujiPtp.RC_OK) History(app).offCard(photo.key)
@@ -811,9 +974,11 @@ object CameraPhotos {
             return
         }
         previewWaiters.getOrPut(photo.key) { mutableListOf() }.add(done)
+        val issued = generation
         onWorker(if (urgent) URGENT else PREVIEW) {
             // An urgent request may come after a grid one for the same picture had it written.
-            val bytes = runCatching { if (file.exists()) file.readBytes() else ptp?.let { exifThumbnail(it, handle) } }
+            // Its handle is of the session it was asked in only: a preview of another picture would be kept as this one's.
+            val bytes = runCatching { if (file.exists()) file.readBytes() else ptp?.takeIf { issued == generation }?.let { exifThumbnail(it, handle) } }
                 .onFailure { if (it is java.net.SocketTimeoutException) throw it }
                 .getOrNull()
             if (bytes != null && !file.exists()) runCatching { file.writeBytes(bytes) }
@@ -909,32 +1074,47 @@ object CameraPhotos {
         }
     }.onFailure { Log.w(Prefs.TAG, "No JPEG read out of $uri", it) }.getOrNull()
 
+    /**
+     * The picture brought down on the worker; [done] on the main thread with
+     * its copy, or with retry when it failed for a dropped link and goes on in
+     * the next session. [position] is its place in an import, for the progress.
+     */
     private fun fetchOnWorker(
         context: Context,
         photo: Photo,
         stoppable: Boolean = false,
         priority: Int = URGENT,
-        done: (Uri?) -> Unit,
+        position: Pair<Int, Int> = 0 to 1,
+        done: (uri: Uri?, retry: Boolean) -> Unit,
     ) {
-        val handle = photo.handle ?: return done(null)
+        val handle = photo.handle ?: return done(null, false)
+        val issued = generation
+        transfers++
+        val finish = { uri: Uri?, error: Throwable? ->
+            main.post {
+                transfers--
+                progress = null
+                if (uri != null && !recovering) reconnects = 0
+                done(uri, error != null && carryOn(error, issued, stoppable))
+            }
+        }
         onWorker(priority) {
-            // Brought down meanwhile, as a picture opened during an import is.
-            History(context).uri(photo.key)?.let { uri ->
-                main.post { done(uri) }
-                return@onWorker
+            // Whatever happens, finish is called once: the count of transfers depends on it.
+            val result = runCatching {
+                // Brought down meanwhile, as a picture opened during an import is.
+                History(context).uri(photo.key)?.let { return@runCatching it }
+                // Thrown away while it waited: not brought down at all.
+                if (photo.key in History(context).trashed()) return@runCatching null
+                if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
+                // Its handle may name another picture in a later session.
+                if (issued != generation) throw java.io.IOException("session ended")
+                download(context, handle, stoppable, issued, position)
             }
-            // Thrown away while it waited: not brought down at all.
-            if (photo.key in History(context).trashed()) {
-                main.post { done(null) }
-                return@onWorker
+            result.exceptionOrNull()?.let {
+                Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
+                Diagnostics.add("Download of ${photo.filename} failed: ${describe(it)}")
             }
-            val uri = if (stoppable && stopping) null else runCatching { download(context, handle, stoppable) }
-                .onFailure {
-                    Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
-                    if (it is java.net.SocketTimeoutException) throw it
-                }
-                .getOrNull()
-            main.post { done(uri) }
+            finish(result.getOrNull(), result.exceptionOrNull())
         }
     }
 
@@ -943,8 +1123,8 @@ object CameraPhotos {
      * across a dropped Wi-Fi, then whole into MediaStore. A partial file left
      * from before is carried on from its last 512 byte boundary.
      */
-    private fun download(context: Context, handle: Int, stoppable: Boolean): Uri {
-        val session = ptp ?: throw IllegalStateException("no session")
+    private fun download(context: Context, handle: Int, stoppable: Boolean, issued: Int, position: Pair<Int, Int>): Uri {
+        val session = ptp ?: throw java.io.IOException("no session")
         session.setProperty16(FujiPtp.DPC_COMPRESS, 2)
         try {
             val info = session.objectInfo(handle)
@@ -956,12 +1136,30 @@ object CameraPhotos {
                     var offset = CameraTransfer.resumeOffset(file.length(), info.size)
                     file.setLength(offset)
                     file.seek(offset)
-                    if (offset > 0) Log.i(Prefs.TAG, "Carrying on with ${info.filename} from $offset bytes")
+                    val resumedAt = offset
+                    if (offset > 0) Diagnostics.note("Carrying on with ${info.filename} from $offset bytes")
+                    val startedAt = android.os.SystemClock.elapsedRealtime()
+                    val speed = CameraTransfer.Speed()
+                    val throttle = CameraTransfer.Throttle(PROGRESS_EVERY_MS)
+                    val report = { bytes: Long ->
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val rate = speed.add(now, bytes)
+                        if (throttle.due(now)) {
+                            val moved = TransferProgress(info.filename, bytes, info.size, rate, position.first, position.second)
+                            main.post {
+                                if (issued != generation) return@post
+                                progress = moved
+                                progressed()
+                            }
+                        }
+                    }
+                    report(offset)
                     while (true) {
                         if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
                         val chunk = session.partial(handle, offset, FujiPtp.CHUNK)
                         file.write(chunk)
                         offset += chunk.size
+                        report(offset)
                         when (CameraTransfer.afterChunk(info.isVideo, chunk.size, offset, info.size)) {
                             CameraTransfer.Next.MORE -> continue
                             CameraTransfer.Next.END -> break
@@ -980,7 +1178,11 @@ object CameraPhotos {
                             }
                         }
                     }
-                    Log.i(Prefs.TAG, "Imported ${info.filename}, $offset bytes")
+                    val seconds = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1) / 1000.0
+                    Diagnostics.note(
+                        "Imported ${info.filename}, $offset bytes, ${offset - resumedAt} of them in " +
+                            String.format(Locale.ROOT, "%.1f s, %s/s", seconds, CameraTransfer.megabytes((offset - resumedAt) / seconds)),
+                    )
                 }
             } catch (error: java.util.concurrent.CancellationException) {
                 part.delete()
@@ -1178,6 +1380,7 @@ object CameraPhotos {
     private const val ACCEPT_TIMEOUT_MS = 60_000
     private const val REPLY_TIMEOUT_MS = 15_000
     private const val LIST_PROGRESS_EVERY = 25
+    private const val PROGRESS_EVERY_MS = 300L
     /**
      * A copy on the phone with the camera's file name taken this close to the
      * camera's picture is that picture: wide enough for a copy whose time was

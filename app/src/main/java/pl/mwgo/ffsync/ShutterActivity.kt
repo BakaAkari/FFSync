@@ -117,6 +117,7 @@ class ShutterActivity : ScreenActivity() {
         super.onResume()
         CameraLinkService.onChange = { update() }
         CameraPhotos.onChange = { update() }
+        CameraPhotos.onProgress = { showTransfer() }
         val prefs = Prefs(this)
         supportActionBar?.title = prefs.cameraName.ifEmpty { getString(R.string.camera_default_name) }
         binding.linkCheck.isChecked = prefs.cameraEnabled
@@ -144,6 +145,7 @@ class ShutterActivity : ScreenActivity() {
         if (pressed) press(binding.shutterButton, false)
         CameraLinkService.onChange = null
         CameraPhotos.onChange = null
+        CameraPhotos.onProgress = null
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -350,9 +352,8 @@ class ShutterActivity : ScreenActivity() {
         // On its Wi-Fi the camera takes no shutter.
         val joined = CameraPhotos.active
         binding.shutterButton.isEnabled = ready && !joined
-        val importing = CameraPhotos.importing
         val photos = CameraPhotos.state
-        val busy = photos is CameraPhotos.State.Busy && importing == null
+        val busy = transferBusy()
         val downloading = CameraPhotos.downloading
         binding.downloadButton.isEnabled = ready || joined
         // From the tap on, the green button is a red one that leaves the camera's Wi-Fi, inside a ring of progress.
@@ -376,23 +377,9 @@ class ShutterActivity : ScreenActivity() {
                 else -> R.string.photos_download_new
             }
         )
-        binding.downloadProgress.visibility = if (importing != null || busy) View.VISIBLE else View.INVISIBLE
-        if (importing != null) {
-            binding.downloadProgress.isIndeterminate = false
-            binding.downloadProgress.setProgressCompat(importing.first * 100 / importing.second.coerceAtLeast(1), true)
-        } else if (busy && !binding.downloadProgress.isIndeterminate) {
-            binding.downloadProgress.visibility = View.INVISIBLE
-            binding.downloadProgress.isIndeterminate = true
-            binding.downloadProgress.visibility = View.VISIBLE
-        }
+        showTransfer()
         // A tint of its own hides the disabled look, so it is faded here.
         binding.shutterButton.alpha = if (binding.shutterButton.isEnabled) 1f else 0.38f
-        binding.downloadText.text = when {
-            importing != null -> getString(R.string.photos_progress, importing.first + 1, importing.second)
-            busy -> (photos as CameraPhotos.State.Busy).let { it.detail ?: getString(it.step) }
-            joined -> getString(R.string.photos_disconnect_short)
-            else -> getString(R.string.photos_download_short)
-        }
         // Offered while the camera's Wi-Fi is in range and Bluetooth does not reach it.
         val offerWifi = !ready && photos !is CameraPhotos.State.Ready && !busy &&
             FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
@@ -405,6 +392,34 @@ class ShutterActivity : ScreenActivity() {
             ready -> getString(R.string.shutter_ready)
             FujifilmCamera.isOn(this) -> getString(R.string.camera_sync_connecting)
             else -> getString(R.string.camera_state_disconnected)
+        }
+    }
+
+    /** Getting connected, or connected again after a drop in the middle of an import. */
+    private fun transferBusy(): Boolean =
+        CameraPhotos.state is CameraPhotos.State.Busy && (CameraPhotos.importing == null || CameraPhotos.reconnecting)
+
+    /** The ring and the line under the download button: how far the import is, and at what speed. */
+    private fun showTransfer() {
+        val importing = CameraPhotos.importing?.takeUnless { CameraPhotos.reconnecting }
+        val busy = transferBusy()
+        val progress = CameraPhotos.progress
+        binding.downloadProgress.visibility = if (importing != null || busy) View.VISIBLE else View.INVISIBLE
+        if (importing != null) {
+            binding.downloadProgress.isIndeterminate = false
+            val percent = progress?.let(CameraTransfer::overallPercent) ?: (importing.first * 100 / importing.second.coerceAtLeast(1))
+            binding.downloadProgress.setProgressCompat(percent, true)
+        } else if (busy && !binding.downloadProgress.isIndeterminate) {
+            binding.downloadProgress.visibility = View.INVISIBLE
+            binding.downloadProgress.isIndeterminate = true
+            binding.downloadProgress.visibility = View.VISIBLE
+        }
+        binding.downloadText.text = when {
+            importing != null -> getString(R.string.photos_progress, importing.first + 1, importing.second) +
+                (progress?.let { "\n" + CameraTransfer.describe(it) } ?: "")
+            busy -> (CameraPhotos.state as CameraPhotos.State.Busy).let { it.detail ?: getString(it.step) }
+            CameraPhotos.active -> getString(R.string.photos_disconnect_short)
+            else -> getString(R.string.photos_download_short)
         }
     }
 

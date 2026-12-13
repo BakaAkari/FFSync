@@ -193,7 +193,7 @@ class CameraLinkService : Service() {
         CameraPhotos.forgetFailure()
         onChange?.invoke()
         if (!prefs.cameraGeoEnabled) {
-            Log.i(Prefs.TAG, "Connected to ${prefs.cameraName} for the shutter only")
+            Diagnostics.note("Connected to ${prefs.cameraName} for the shutter only")
             startForegroundCompat(status())
             return
         }
@@ -238,7 +238,7 @@ class CameraLinkService : Service() {
         }
         wifiWanted = result
         main.postDelayed(wifiTimeout, WIFI_TIMEOUT_MS)
-        Log.i(Prefs.TAG, "Asking ${prefs.cameraName} to start its Wi-Fi")
+        Diagnostics.note("Asking ${prefs.cameraName} over Bluetooth to start its Wi-Fi")
         enqueue { subscribe(state) }
         launchAttempts = 0
         enqueue { write(launch, FujifilmGeo.shutter(FujifilmGeo.FUNCTION_IN_CAMERA_VIEWING)) }
@@ -246,7 +246,7 @@ class CameraLinkService : Service() {
 
     private fun apState(value: ByteArray) {
         val state = FujifilmGeo.uint16(value)
-        Log.i(Prefs.TAG, "Camera access point state 0x%04X".format(state))
+        Diagnostics.note("Camera access point state 0x%04X".format(state))
         if (wifiWanted == null) return
         when (state) {
             FujifilmGeo.AP_LAUNCHED, FujifilmGeo.AP_LAUNCHED + 2 -> listOf(
@@ -279,7 +279,7 @@ class CameraLinkService : Service() {
             FujifilmGeo.WIFI_PASSPHRASE -> wifiPassphrase = FujifilmGeo.text(value)
             FujifilmGeo.WIFI_MAC -> {
                 val bssid = FujifilmGeo.text(value).replace('-', ':')
-                Log.i(Prefs.TAG, "Camera Wi-Fi $wifiSsid at $bssid")
+                Diagnostics.note("Camera Wi-Fi $wifiSsid at $bssid")
                 finishWifi(Wifi(wifiSsid, wifiPassphrase, bssid))
             }
             FujifilmGeo.IDENTIFICATION_NUMBER -> {
@@ -352,6 +352,7 @@ class CameraLinkService : Service() {
     private fun sendLocation(fix: Location) {
         val target = characteristic(FujifilmGeo.LOCATION_AND_SPEED) ?: return
         val bytes = FujifilmGeo.location(fix.latitude, fix.longitude, fix.altitude, fix.speed, fix.time)
+        Diagnostics.lastFix = Diagnostics.Fix(fix.provider, fix.accuracy, fix.elapsedRealtimeNanos / 1_000_000)
         GeoLog.add(
             this,
             "Location to the camera: %.5f, %.5f ±%.0f m, %s, fixed %d s ago".format(
@@ -472,7 +473,7 @@ class CameraLinkService : Service() {
         busy = false
         gatt?.close()
         gatt = null
-        Log.i(Prefs.TAG, "Camera link closed ($status)")
+        Diagnostics.note("Camera link closed ($status)")
         // A failed first attempt is common with Bluetooth LE; a camera still
         // advertising gets a few more before this gives up.
         when {
@@ -486,6 +487,16 @@ class CameraLinkService : Service() {
                 main.postDelayed({ connect() }, RETRY_DELAY_MS)
             else -> stopSelf()
         }
+    }
+
+    private var progressShown = 0L
+
+    /** A picture's bytes came in: the notification follows, but not at every chunk. */
+    fun progressChanged() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - progressShown < PROGRESS_NOTIFY_MS) return
+        progressShown = now
+        startForegroundCompat(status())
     }
 
     /** The picture transfer moved on: the notification says so, and the service ends with it. */
@@ -554,8 +565,10 @@ class CameraLinkService : Service() {
 
     private fun status(): String {
         CameraPhotos.importing?.let { (done, total) ->
-            return getString(R.string.photos_downloading, done + 1, total)
+            val progress = CameraPhotos.progress ?: return getString(R.string.photos_downloading, done + 1, total)
+            return getString(R.string.photos_downloading_detail, done + 1, total, CameraTransfer.describe(progress))
         }
+        CameraPhotos.progress?.let { return getString(R.string.photos_downloading_one, it.filename, CameraTransfer.describe(it)) }
         if (!connected && CameraPhotos.active) return getString(R.string.camera_on_wifi)
         if (lastSync == 0L) {
             return getString(
@@ -599,6 +612,8 @@ class CameraLinkService : Service() {
         private const val WIFI_RECONNECT_MS = 15_000L
         private const val WIFI_LAUNCH_ATTEMPTS = 3
         private const val WIFI_RETRY_MS = 1_500L
+        /** Android drops notification updates sent faster than a few a second. */
+        private const val PROGRESS_NOTIFY_MS = 1_000L
 
         @Volatile
         var running = false

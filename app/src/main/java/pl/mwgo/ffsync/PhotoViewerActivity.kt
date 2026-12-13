@@ -210,6 +210,7 @@ class PhotoViewerActivity : ScreenActivity() {
     override fun onResume() {
         super.onResume()
         CameraPhotos.onChange = { refresh() }
+        CameraPhotos.onProgress = { showTransfer() }
         CameraLinkService.onChange = { updateCameraLink() }
         main.post(linkCheck)
         CameraPhotos.held = true
@@ -224,6 +225,7 @@ class PhotoViewerActivity : ScreenActivity() {
     override fun onPause() {
         super.onPause()
         CameraPhotos.onChange = null
+        CameraPhotos.onProgress = null
         CameraLinkService.onChange = null
         main.removeCallbacks(linkCheck)
         CameraPhotos.held = false
@@ -340,15 +342,7 @@ class PhotoViewerActivity : ScreenActivity() {
             }
         }
         current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
-        val note = when (val state = CameraPhotos.state) {
-            is CameraPhotos.State.Busy -> state.detail ?: getString(state.step)
-            is CameraPhotos.State.Failed -> state.reason
-            else -> null
-        }
-        binding.emptyText.visibility = if (photos.isEmpty()) View.VISIBLE else View.GONE
-        binding.emptyText.text = note ?: getString(R.string.photos_none)
-        binding.stateText.visibility = if (note != null && photos.isNotEmpty()) View.VISIBLE else View.GONE
-        binding.stateText.text = note
+        showNote()
         if (selecting) {
             selected.retainAll(photos.map { it.key }.toSet())
             updateSelectionBar()
@@ -356,6 +350,35 @@ class PhotoViewerActivity : ScreenActivity() {
         updateCameraLink()
         // Which picture shows is known only once the list is laid out.
         binding.pager.post { updateCaption() }
+    }
+
+    /** Getting connected, failed, or how far the picture coming down is. */
+    private fun showNote() {
+        val note = when (val state = CameraPhotos.state) {
+            is CameraPhotos.State.Busy -> state.detail ?: getString(state.step)
+            is CameraPhotos.State.Failed -> state.reason
+            else -> CameraPhotos.progress?.let { progress ->
+                val described = CameraTransfer.describe(progress)
+                val selection = downloadingSelection
+                when {
+                    selection != null && selection.second > 1 ->
+                        getString(R.string.photos_transfer_note, selection.first + 1, selection.second, described)
+                    progress.fileCount > 1 ->
+                        getString(R.string.photos_transfer_note, progress.fileIndex + 1, progress.fileCount, described)
+                    else -> "${progress.filename} · $described"
+                }
+            }
+        }
+        binding.emptyText.visibility = if (photos.isEmpty()) View.VISIBLE else View.GONE
+        binding.emptyText.text = note ?: getString(R.string.photos_none)
+        binding.stateText.visibility = if (note != null && photos.isNotEmpty()) View.VISIBLE else View.GONE
+        binding.stateText.text = note
+    }
+
+    /** A few times a second while a picture comes down: only the note and the ring, not the whole list. */
+    private fun showTransfer() {
+        showNote()
+        updateCameraLink()
     }
 
     /**
@@ -404,7 +427,7 @@ class PhotoViewerActivity : ScreenActivity() {
         }
 
         val ring = binding.cameraLinkProgress
-        val transfer = (downloadingSelection ?: CameraPhotos.importing)?.takeIf { it.second > 1 }
+        val transfer = (downloadingSelection ?: CameraPhotos.importing)?.takeIf { it.second > 1 && !CameraPhotos.reconnecting }
         when {
             transfer != null -> {
                 if (ring.isIndeterminate) {
@@ -412,7 +435,9 @@ class PhotoViewerActivity : ScreenActivity() {
                     ring.isIndeterminate = false
                 }
                 ring.visibility = View.VISIBLE
-                ring.setProgressCompat(transfer.first * 100 / transfer.second, true)
+                // The picture under way counted by its part, so a long one does not leave the ring standing.
+                val part = CameraPhotos.progress?.let(CameraTransfer::percent) ?: 0
+                ring.setProgressCompat(((transfer.first + part / 100.0) * 100 / transfer.second).toInt().coerceIn(0, 100), true)
             }
             state is CameraPhotos.State.Busy -> {
                 if (!ring.isIndeterminate) {
