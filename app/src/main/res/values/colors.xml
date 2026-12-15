@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Brand and studio color palette. -->
 <resources>
-    <color name="ic_launcher_background">#CFD3D7</color>
+    <color name="ic_launcher_background">#121419</color>
     <color name="brand_primary">#1B6AC9</color>
     <color name="brand_on_primary">#FFFFFFFF</color>
     <color name="brand_primary_container">#D6E3FF</color>

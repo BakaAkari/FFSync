@@ -5,22 +5,22 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Sculpted concentric power-switch collar with smooth 7:30 paddle lever -->
+    <!-- Sculpted concentric collar + paddle with inner channel cutout -->
     <path
-        android:fillColor="#000000"
+        android:fillColor="#FF000000"
         android:fillType="evenOdd"
-        android:pathData="M54,32 C66.15,32 76,41.85 76,54 C76,66.15 66.15,76 54,76 C49.6,76 45.7,74.8 42.3,73.1 C40.5,72.2 38.7,73.0 37.3,74.5 L34.6,77.2 C32.7,79.1 29.6,79.1 27.7,77.2 L25.6,75.1 C23.7,73.2 23.7,70.1 25.6,68.2 L29.4,64.4 C31.0,62.8 32.0,60.7 32.0,58.2 L32.0,54 C32.0,41.85 41.85,32 54,32 Z M54,37.8 C45.05,37.8 37.8,45.05 37.8,54 C37.8,62.95 45.05,70.2 54,70.2 C62.95,70.2 70.2,62.95 70.2,54 C70.2,45.05 62.95,37.8 54,37.8 Z" />
+        android:pathData="M 38.852,55.358 A 17.438,17.438 0 1,1 52.642,69.148 C 49.329,68.504 47.218,67.543 45.031,69.731 L 43.340,71.421 C 42.077,72.685 40.029,72.685 38.766,71.421 L 36.579,69.234 C 35.315,67.971 35.315,65.923 36.579,64.660 L 38.269,62.969 C 40.457,60.782 39.496,58.671 38.852,55.358 Z M 55.969,39.797 A 12.234,12.234 0 1,0 55.969,64.266 A 12.234,12.234 0 1,0 55.969,39.797 Z" />
 
-    <!-- Center solid raw-brass soft-release shutter button -->
+    <!-- Center shutter core -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M54,41.2 A12.8,12.8 0 1,0 54,66.8 A12.8,12.8 0 1,0 54,41.2 Z" />
+        android:fillColor="#FF000000"
+        android:pathData="M 55.969,42.188 A 9.844,9.844 0 1,0 55.969,61.875 A 9.844,9.844 0 1,0 55.969,42.188 Z" />
 
-    <!-- Iconic pair of left indicator dots (larger upper, smaller lower) -->
+    <!-- Left pair of indicator dots -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M27.0,51.2 A1.85,1.85 0 1,0 27.0,54.9 A1.85,1.85 0 1,0 27.0,51.2 Z" />
+        android:fillColor="#FF000000"
+        android:pathData="M 33.188,48.038 A 1.463,1.463 0 1,0 33.188,50.962 A 1.463,1.463 0 1,0 33.188,48.038 Z" />
     <path
-        android:fillColor="#000000"
-        android:pathData="M28.3,58.4 A1.25,1.25 0 1,0 28.3,60.9 A1.25,1.25 0 1,0 28.3,58.4 Z" />
+        android:fillColor="#FF000000"
+        android:pathData="M 34.312,53.606 A 0.956,0.956 0 1,0 34.312,55.519 A 0.956,0.956 0 1,0 34.312,53.606 Z" />
 </vector>

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle outer precision hairline groove -->
+    <path
+        android:pathData="M 55.969,31.219 A 20.812,20.812 0 1,0 55.969,72.844 A 20.812,20.812 0 1,0 55.969,31.219 Z"
+        android:strokeColor="#0EFFFFFF"
+        android:strokeWidth="0.45" />
+
+    <!-- Sculpted flat geometric concentric power-switch collar + rounded 7:30 paddle lever -->
+    <path
+        android:pathData="M 38.852,55.358 A 17.438,17.438 0 1,1 52.642,69.148 C 49.329,68.504 47.218,67.543 45.031,69.731 L 43.340,71.421 C 42.077,72.685 40.029,72.685 38.766,71.421 L 36.579,69.234 C 35.315,67.971 35.315,65.923 36.579,64.660 L 38.269,62.969 C 40.457,60.782 39.496,58.671 38.852,55.358 Z"
+        android:strokeWidth="0.56"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="43.0"
+                android:startY="34.0"
+                android:endX="69.0"
+                android:endY="72.0">
+                <item android:offset="0.0" android:color="#FF3E4452" />
+                <item android:offset="1.0" android:color="#FF21252E" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="43.0"
+                android:startY="34.0"
+                android:endX="69.0"
+                android:endY="72.0">
+                <item android:offset="0.0" android:color="#42FFFFFF" />
+                <item android:offset="0.52" android:color="#0FFFFFFF" />
+                <item android:offset="1.0" android:color="#52000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Recessed dark channel around the shutter button -->
+    <path
+        android:fillColor="#FF0F1116"
+        android:pathData="M 55.969,39.797 A 12.234,12.234 0 1,0 55.969,64.266 A 12.234,12.234 0 1,0 55.969,39.797 Z" />
+
+    <!-- Warm off-white / champagne-silver flat minimalist shutter core -->
+    <path android:pathData="M 55.969,42.188 A 9.844,9.844 0 1,0 55.969,61.875 A 9.844,9.844 0 1,0 55.969,42.188 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="51.0"
+                android:startY="42.2"
+                android:endX="60.9"
+                android:endY="61.9">
+                <item android:offset="0.0" android:color="#FFF7F4ED" />
+                <item android:offset="1.0" android:color="#FFCFC7B8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Whisper-subtle inner dish highlight ring -->
+    <path
+        android:pathData="M 55.969,44.578 A 7.453,7.453 0 1,0 55.969,59.484 A 7.453,7.453 0 1,0 55.969,44.578 Z"
+        android:strokeColor="#66FFFFFF"
+        android:strokeWidth="0.35" />
+
+    <!-- Iconic pair of left power-switch indicator dots -->
+    <path
+        android:fillColor="#FFE54332"
+        android:pathData="M 33.188,48.038 A 1.463,1.463 0 1,0 33.188,50.962 A 1.463,1.463 0 1,0 33.188,48.038 Z" />
+    <path
+        android:fillColor="#FF5D6473"
+        android:pathData="M 34.312,53.606 A 0.956,0.956 0 1,0 34.312,55.519 A 0.956,0.956 0 1,0 34.312,53.606 Z" />
+</vector>
