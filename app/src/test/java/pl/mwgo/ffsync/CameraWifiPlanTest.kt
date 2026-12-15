@@ -69,12 +69,22 @@ class CameraWifiPlanTest {
         assertTrue(
             CameraWifiPlan.compareJobs(preview, preview, 3L, 10, 30L, preview, 2L, 0, 10L) < 0,
         )
-        // URGENT (0) always beats PREVIEW (1), which always beats IMPORT (2)
+        // URGENT (0) < PREVIEW (1) < IMPORT (2) < BACKFILL (3)
         assertTrue(
             CameraWifiPlan.compareJobs(preview, 0, 0L, 0, 99L, preview, 5L, 0, 1L) < 0,
         )
         assertTrue(
             CameraWifiPlan.compareJobs(preview, preview, 1L, 99, 99L, 2, 0L, 0, 1L) < 0,
+        )
+        assertTrue(
+            CameraWifiPlan.compareJobs(preview, 2, 0L, 0, 99L, 3, 0L, 0, 1L) < 0,
+        )
+        assertTrue(
+            CameraWifiPlan.compareJobs(preview, preview, 1L, 0, 99L, 3, 0L, 0, 1L) < 0,
+        )
+        // Multiple BACKFILL (3) chunks run FIFO by sequence number.
+        assertTrue(
+            CameraWifiPlan.compareJobs(preview, 3, 0L, 0, 10L, 3, 0L, 0, 11L) < 0,
         )
     }
 

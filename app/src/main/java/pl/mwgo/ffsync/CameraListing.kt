@@ -13,6 +13,11 @@ import java.io.File
  */
 internal object CameraListing {
 
+    /** Newest unread pictures read synchronously before the grid opens. */
+    const val INITIAL_LIST_BATCH = 24
+    /** Older unread pictures queried per background backfill chunk (below PREVIEW and IMPORT). */
+    const val BACKFILL_CHUNK = 12
+
     /** The first, middle and last of the pictures known before that the camera still lists. */
     fun probes(handles: List<Int>, known: Map<Int, FujiPtp.ObjectInfo>): List<Int> {
         val listed = handles.filter { it in known }
@@ -22,6 +27,32 @@ internal object CameraListing {
 
     fun trusted(checked: Map<Int, FujiPtp.ObjectInfo?>, known: Map<Int, FujiPtp.ObjectInfo>): Boolean =
         checked.isNotEmpty() && checked.all { (handle, info) -> info != null && sameObject(info, known[handle]) }
+
+    /**
+     * Orders [handles] newest-first using the capture dates of the first and
+     * last handles. Fujifilm cameras normally emit handles ascending (oldest
+     * first), so ties or missing dates default to reversed order.
+     */
+    fun orderNewestFirst(handles: List<Int>, firstDate: String?, lastDate: String?): List<Int> {
+        if (handles.size <= 1) return handles
+        val firstValid = firstDate != null && FujiPtp.isValidCaptureDate(firstDate)
+        val lastValid = lastDate != null && FujiPtp.isValidCaptureDate(lastDate)
+        if (firstValid && lastValid && firstDate > lastDate) return handles
+        return handles.asReversed()
+    }
+
+    /**
+     * Splits newest-first [unreadNewestFirst] handles into the initial batch
+     * displayed immediately and the older tail backfilled in the background.
+     */
+    fun splitInitialBatch(
+        unreadNewestFirst: List<Int>,
+        initialLimit: Int = INITIAL_LIST_BATCH,
+    ): Pair<List<Int>, List<Int>> {
+        val limit = initialLimit.coerceAtLeast(0)
+        if (unreadNewestFirst.size <= limit) return unreadNewestFirst to emptyList()
+        return unreadNewestFirst.subList(0, limit) to unreadNewestFirst.subList(limit, unreadNewestFirst.size)
+    }
 
     /**
      * The same picture by what makes its key, name and date: a listing read

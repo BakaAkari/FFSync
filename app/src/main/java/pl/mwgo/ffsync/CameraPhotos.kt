@@ -131,6 +131,10 @@ object CameraPhotos {
     @Volatile private var cameraPhotos: List<FujiPtp.ObjectInfo> = emptyList()
     /** Told by the camera in this session that it deletes nothing: not asked again until the next. */
     @Volatile private var deleteRefused = false
+    /** Per-session fast GetThumb (0x100A) diagnostics & circuit-breaker counters. */
+    @Volatile private var fastThumbLogged = false
+    @Volatile private var fastThumbSuccess = 0
+    @Volatile private var fastThumbFailures = 0
     /** What to do once the session is ready, and what instead if it never is. */
     private var waiting = mutableListOf<Pair<() -> Unit, () -> Unit>>()
     private val rest = Runnable { close() }
@@ -313,6 +317,7 @@ object CameraPhotos {
     /** On the worker: the PTP session, set up as XApp does for viewing pictures, then the list. */
     private fun open(context: Context, available: Network) {
         val attempt = generation
+        val openStartMs = android.os.SystemClock.elapsedRealtime()
         val session = try {
             connectWithRetries(context, available, attempt)
         } catch (error: Exception) {
@@ -327,11 +332,15 @@ object CameraPhotos {
             session.close()
             return
         }
-        Diagnostics.note("Camera session open")
+        val ptpOpenMs = android.os.SystemClock.elapsedRealtime() - openStartMs
+        Diagnostics.note("Camera session open in ${ptpOpenMs}ms")
         ptp = session
         deleteRefused = false
+        fastThumbLogged = false
+        fastThumbSuccess = 0
+        fastThumbFailures = 0
         session.trace = { Log.d(Prefs.TAG, "PTP $it") }
-        try {
+        val backfill = try {
             Log.i(Prefs.TAG, "Camera events ${session.events()}")
             // The camera may ask on its screen whether to accept this phone, and
             // keeps the next answer until someone does.
@@ -347,10 +356,11 @@ object CameraPhotos {
             session.setProperty16(FujiPtp.DPC_CORRECT_SIZE, 0)
             Log.i(Prefs.TAG, "Camera events ${session.events()}")
             session.timeoutMs = REPLY_TIMEOUT_MS
-            list(context, session, attempt)
+            val pending = list(context, session, attempt)
             deleteTrashed(context, session)
             adoptCopies(context)
             remember(context)
+            pending
         } catch (error: Exception) {
             // Ended meanwhile, by hand or for taking too long: that has been told already.
             if (attempt != generation) return
@@ -358,7 +368,18 @@ object CameraPhotos {
             main.post { fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
             return
         }
-        main.post { if (attempt == generation) ready(context) }
+        main.post {
+            if (attempt != generation) return@post
+            ready(context)
+            if (backfill != null) {
+                // Delay backfill start slightly so the grid's visible GetThumb requests
+                // enter the priority queue ahead of the first background listing chunk.
+                main.postDelayed(
+                    { if (attempt == generation) enqueueBackfill(context, session, attempt, backfill) },
+                    BACKFILL_START_DELAY_MS,
+                )
+            }
+        }
     }
 
     private fun connectWithRetries(context: Context, available: Network, attempt: Int): FujiPtp {
@@ -388,7 +409,45 @@ object CameraPhotos {
         throw last ?: IllegalStateException("no connection")
     }
 
-    private fun list(context: Context, session: FujiPtp, attempt: Int) {
+    private class BackfillState(
+        val address: String,
+        val handles: List<Int>,
+        val answered: LinkedHashMap<Int, FujiPtp.ObjectInfo>,
+        val remaining: ArrayDeque<Int>,
+        val reader: CameraListing.Reader,
+        val startedAtMs: Long,
+    )
+
+    private fun readHandleInfo(
+        reader: CameraListing.Reader,
+        session: FujiPtp,
+        attempt: Int,
+        handle: Int,
+    ): FujiPtp.ObjectInfo? {
+        if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
+        return try {
+            reader.read(handle, session::objectInfoFast, session::objectInfo)
+        } catch (error: FujiPtp.PtpException) {
+            Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
+            null
+        } catch (error: java.io.IOException) {
+            // The connection is gone: no other picture would answer either.
+            throw error
+        } catch (error: Exception) {
+            Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
+            null
+        }
+    }
+
+    private fun publishListing(context: Context, address: String, handles: List<Int>, answered: Map<Int, FujiPtp.ObjectInfo>) {
+        val all = handles.mapNotNull { answered[it] }
+        CameraListing.save(context, address, all)
+        val raws = Prefs(context).cameraRaw
+        cameraPhotos = all.filter { it.isJpeg || it.isVideo || raws && it.isRaw }
+    }
+
+    private fun list(context: Context, session: FujiPtp, attempt: Int): BackfillState? {
+        val listStartMs = android.os.SystemClock.elapsedRealtime()
         // XApp's way into the gallery, as Fudge replays it; the camera builds the
         // list the count and handles come from only after these.
         session.transact(FujiPtp.OC_FUJI_EXTENSION_INFO, FujiPtp.LATEST)
@@ -402,47 +461,111 @@ object CameraPhotos {
         Diagnostics.note("Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
         if (handles.isEmpty() && count > 0) handles = (1..count).toList()
         val reader = CameraListing.Reader(Prefs(context).cameraFastList, off = Diagnostics::note)
-        val info = { handle: Int ->
-            if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
-            try {
-                reader.read(handle, session::objectInfoFast, session::objectInfo)
-            } catch (error: FujiPtp.PtpException) {
-                Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
-                null
-            } catch (error: java.io.IOException) {
-                // The connection is gone: no other picture would answer either.
-                throw error
-            } catch (error: Exception) {
-                Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
-                null
-            }
-        }
+        val info = { handle: Int -> readHandleInfo(reader, session, attempt, handle) }
         val address = Prefs(context).cameraAddress
         val cached = CameraListing.load(context, address)
         val checked = CameraListing.probes(handles, cached).associateWith(info)
         val known = if (CameraListing.trusted(checked, cached)) cached else emptyMap()
         val unread = handles.filter { it !in known && it !in checked }
         Log.i(Prefs.TAG, "Camera pictures known from the last look: ${handles.size - unread.size}, to ask about: ${unread.size}")
-        // A full card takes minutes to read: each step forward is told, which also keeps the session from counting as stalled.
-        val read = unread.mapIndexedNotNull { index, handle ->
-            if (index % LIST_PROGRESS_EVERY == 0) {
-                val detail = context.getString(R.string.photos_step_list_count, index, unread.size)
-                main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+        val read = LinkedHashMap<Int, FujiPtp.ObjectInfo>()
+        var remaining = emptyList<Int>()
+        if (!downloading && unread.size > CameraListing.INITIAL_LIST_BATCH) {
+            // Progressive newest-first listing: probe the two ends (newest end first) so we
+            // open the grid in ~1-2 s with the newest batch and backfill older handles below PREVIEW.
+            val lastHandle = unread.last()
+            val firstHandle = unread.first()
+            val lastInfo = info(lastHandle)?.also { read[lastHandle] = it }
+            val firstInfo = if (firstHandle != lastHandle) info(firstHandle)?.also { read[firstHandle] = it } else lastInfo
+            val ordered = CameraListing.orderNewestFirst(unread, firstInfo?.captureDate, lastInfo?.captureDate)
+            val (initialBatch, tail) = CameraListing.splitInitialBatch(ordered, CameraListing.INITIAL_LIST_BATCH)
+            initialBatch.forEachIndexed { index, handle ->
+                if (handle in read) return@forEachIndexed
+                if (index % LIST_PROGRESS_EVERY == 0) {
+                    val detail = context.getString(R.string.photos_step_list_count, read.size, initialBatch.size)
+                    main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+                }
+                info(handle)?.let { read[handle] = it }
             }
-            info(handle)?.let { handle to it }
-        }.toMap()
-        Diagnostics.note("Asked the camera about ${checked.size + unread.size} pictures: ${reader.summary()}")
-        val answered = known + checked.mapNotNull { (handle, it) -> it?.let { handle to it } } + read
-        val all = handles.mapNotNull { answered[it] }
-        CameraListing.save(context, address, all)
-        val raws = Prefs(context).cameraRaw
-        cameraPhotos = all.filter { it.isJpeg || it.isVideo || raws && it.isRaw }
+            remaining = tail.filter { it !in read }
+        } else {
+            // A full card takes minutes to read: each step forward is told, which also keeps the session from counting as stalled.
+            unread.forEachIndexed { index, handle ->
+                if (index % LIST_PROGRESS_EVERY == 0) {
+                    val detail = context.getString(R.string.photos_step_list_count, index, unread.size)
+                    main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+                }
+                info(handle)?.let { read[handle] = it }
+            }
+        }
+        val listMs = android.os.SystemClock.elapsedRealtime() - listStartMs
+        Diagnostics.note(
+            "Initial list ready in ${listMs}ms (asked ${checked.size + read.size}, " +
+                "backfill ${remaining.size}): ${reader.summary()}",
+        )
+        val answered = LinkedHashMap<Int, FujiPtp.ObjectInfo>(known.size + checked.size + read.size + remaining.size)
+        answered.putAll(known)
+        checked.forEach { (handle, item) -> if (item != null) answered[handle] = item }
+        answered.putAll(read)
+        publishListing(context, address, handles, answered)
         Log.i(
             Prefs.TAG,
             "Camera JPEGs, raws and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
                 "raws ${cameraPhotos.count { it.isRaw }}, " +
                 "newest ${cameraPhotos.maxByOrNull { it.captureDate }}",
         )
+        if (remaining.isEmpty()) return null
+        return BackfillState(address, handles, answered, ArrayDeque(remaining), reader, listStartMs)
+    }
+
+    /**
+     * Queries remaining older handles in small chunks strictly below URGENT, PREVIEW,
+     * and IMPORT, yielding immediately between handles whenever a higher-priority job
+     * enters the worker queue.
+     */
+    private fun enqueueBackfill(context: Context, session: FujiPtp, attempt: Int, state: BackfillState) {
+        if (attempt != generation || state.remaining.isEmpty()) return
+        onWorker(BACKFILL) {
+            if (attempt != generation || ptp !== session) return@onWorker
+            var queried = 0
+            try {
+                while (queried < CameraListing.BACKFILL_CHUNK && state.remaining.isNotEmpty()) {
+                    if (attempt != generation || ptp !== session) return@onWorker
+                    // Yield immediately if visible tiles, a full-screen tap, or an import is waiting.
+                    if (queried > 0 && worker.queue.isNotEmpty()) break
+                    val handle = state.remaining.removeFirst()
+                    readHandleInfo(state.reader, session, attempt, handle)?.let { state.answered[handle] = it }
+                    queried++
+                }
+            } catch (error: java.util.concurrent.CancellationException) {
+                return@onWorker
+            } catch (error: java.net.SocketTimeoutException) {
+                throw error
+            } catch (error: java.io.IOException) {
+                Log.w(Prefs.TAG, "Background listing backfill stopped", error)
+                return@onWorker
+            }
+            if (attempt != generation || ptp !== session) return@onWorker
+            if (queried > 0) {
+                publishListing(context, state.address, state.handles, state.answered)
+                adoptCopies(context)
+                remember(context)
+                main.post {
+                    if (attempt != generation) return@post
+                    if (held && importing == null && transfers == 0) scheduleRest()
+                    changed()
+                }
+            }
+            if (state.remaining.isNotEmpty()) {
+                enqueueBackfill(context, session, attempt, state)
+            } else {
+                deleteTrashed(context, session)
+                remember(context)
+                val totalMs = android.os.SystemClock.elapsedRealtime() - state.startedAtMs
+                Diagnostics.note("Backfill complete in ${totalMs}ms (${state.answered.size} listed): ${state.reader.summary()}")
+                main.post { if (attempt == generation) changed() }
+            }
+        }
     }
 
     /**
@@ -1148,7 +1271,7 @@ object CameraPhotos {
             val target = if (photo.isRaw && siblings[photo.key] != null) siblings.getValue(photo.key) else photo
             if (target.uri != null || target.handle == null) continue
             if (previewFile(app, target.key).exists()) continue
-            if (target.isRaw && rawTileFile(app, target.key).exists()) continue
+            if (fastTileFile(app, target.key).exists()) continue
             thumbnail(app, photo, urgent = false, sibling = siblings[photo.key], batch = batch, rank = queued) {}
             queued++
         }
@@ -1173,19 +1296,20 @@ object CameraPhotos {
         if (fullFile.exists()) {
             return readCachedOffMain(fullFile, done)
         }
-        val rawGridTile = photo.isRaw && !urgent
-        if (sibling != null && rawGridTile) {
+        val fastGridTile = !urgent
+        if (sibling != null && photo.isRaw && fastGridTile) {
             val local = sibling.uri
             return when {
                 local != null -> localPreview(app, local, done)
                 // Its preview cached or asked for under its own key, shared with its tile.
-                previewFile(app, sibling.key).exists() || sibling.handle != null && state is State.Ready ->
+                previewFile(app, sibling.key).exists() || fastTileFile(app, sibling.key).exists() ||
+                    (sibling.handle != null && state is State.Ready) ->
                     thumbnail(app, sibling, urgent = false, sibling = null, batch = batch, rank = rank, done = done)
                 else -> readOldPreviewOffMain(app, photo.key, done)
             }
         }
-        if (rawGridTile) {
-            val tileFile = rawTileFile(app, photo.key)
+        if (fastGridTile) {
+            val tileFile = fastTileFile(app, photo.key)
             if (tileFile.exists()) {
                 return readCachedOffMain(tileFile, done)
             }
@@ -1194,7 +1318,7 @@ object CameraPhotos {
         if (handle == null || state !is State.Ready) {
             return readOldPreviewOffMain(app, photo.key, done)
         }
-        val waitKey = if (rawGridTile) RAW_TILE_WAIT_PREFIX + photo.key else photo.key
+        val waitKey = if (fastGridTile) FAST_TILE_WAIT_PREFIX + photo.key else photo.key
         val alreadyQueued = synchronized(previewWaiters) {
             val existing = previewWaiters[waitKey]
             if (existing != null) {
@@ -1214,7 +1338,7 @@ object CameraPhotos {
             }
         }
         if (alreadyQueued) return cancel
-        val targetFile = if (rawGridTile) rawTileFile(app, photo.key) else fullFile
+        val targetFile = if (fastGridTile) fastTileFile(app, photo.key) else fullFile
         val issued = generation
         onWorker(if (urgent) URGENT else PREVIEW, batch = batch, rank = rank) {
             // Skip non-urgent grid tiles that scrolled off-screen before the PTP socket reached them.
@@ -1224,7 +1348,7 @@ object CameraPhotos {
                 deliverCachedOnProcessor(fullFile, waitKey, issued)
                 return@onWorker
             }
-            if (rawGridTile && targetFile.exists()) {
+            if (fastGridTile && targetFile.exists()) {
                 deliverCachedOnProcessor(targetFile, waitKey, issued)
                 return@onWorker
             }
@@ -1306,8 +1430,8 @@ object CameraPhotos {
     private fun previewFile(context: Context, key: String) =
         File(File(context.cacheDir, PREVIEWS_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
 
-    private fun rawTileFile(context: Context, key: String) =
-        File(File(context.cacheDir, RAW_TILES_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
+    private fun fastTileFile(context: Context, key: String) =
+        File(File(context.cacheDir, FAST_TILES_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
 
     /**
      * The gallery's small copy of a picture on the phone, as a preview: no
@@ -1348,14 +1472,38 @@ object CameraPhotos {
         val wholeJpeg: Boolean,
         val isVideo: Boolean,
         val isFullPreview: Boolean,
+        val isFastThumb: Boolean = false,
     )
 
     /**
      * Pure PTP network stage: reads only what the camera must serve over Wi-Fi.
-     * For non-urgent RAW-only grid tiles, reads only the 128 KiB head of the
-     * embedded JPEG (holding its EXIF preview) instead of downloading megabytes.
+     *
+     * For non-urgent grid tiles, calls standard PTP GetThumb (0x100A) first — matching
+     * official XApp's FTL_PTP_GetThumb (1 round-trip, ~20–45 ms, no GetObjectInfo needed,
+     * works for JPEG, RAF, and MOV). Falls back to GetObjectInfo + GetPartialObject if a
+     * body refuses 0x100A; full-screen viewer requests ([urgent] = true) always fetch the
+     * high-resolution 640×480 / full embedded RAF preview into [PREVIEWS_DIR].
      */
     private fun fetchRawPreview(session: FujiPtp, handle: Int, urgent: Boolean): RawPreview? {
+        if (!urgent && (fastThumbSuccess > 0 || fastThumbFailures < FAST_THUMB_MAX_FAILURES)) {
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            val fast = session.thumb(handle)
+            if (fast != null) {
+                fastThumbSuccess++
+                val tookMs = android.os.SystemClock.elapsedRealtime() - startedAt
+                if (!fastThumbLogged) {
+                    fastThumbLogged = true
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(fast, 0, fast.size, bounds)
+                    Diagnostics.note("First GetThumb (0x100A): ${bounds.outWidth}x${bounds.outHeight}, ${fast.size} B in ${tookMs}ms")
+                }
+                return RawPreview(fast, info = null, wholeJpeg = false, isVideo = false, isFullPreview = false, isFastThumb = true)
+            }
+            fastThumbFailures++
+            if (fastThumbSuccess == 0 && fastThumbFailures == FAST_THUMB_MAX_FAILURES) {
+                Diagnostics.note("GetThumb (0x100A) unavailable; falling back to GetObjectInfo + GetPartialObject")
+            }
+        }
         // Not in the download's mode: the camera answers about half a second sooner. It serves
         // a file only once asked for its info, and leaves a read without it to time out.
         val info = session.objectInfo(handle)
@@ -1375,11 +1523,31 @@ object CameraPhotos {
 
     /** Parallel CPU stage on [previewProcessor]: extracts, orients, and crops without blocking PTP. */
     private fun processRawPreview(raw: RawPreview): ByteArray? {
+        if (raw.isFastThumb) {
+            return runCatching { orientFastThumb(raw.bytes) }.getOrNull() ?: raw.bytes
+        }
         if (raw.wholeJpeg) {
             return runCatching { upright(raw.bytes, null, listOf(raw.bytes)) }.getOrNull() ?: raw.bytes
         }
         if (raw.isVideo) return FujiPtp.embeddedJpeg(raw.bytes)
         return runCatching { upright(raw.bytes, raw.info) }.getOrNull() ?: FujiPtp.embeddedJpeg(raw.bytes)
+    }
+
+    /** Zero-decode passthrough for upright GetThumb JPEGs; rotates only when EXIF orientation != 0. */
+    private fun orientFastThumb(bytes: ByteArray): ByteArray {
+        val degrees = runCatching {
+            androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).rotationDegrees
+        }.getOrDefault(0)
+        if (degrees % 360 == 0) return bytes
+        val bitmap = decodeBounded(bytes, PREVIEW_SIDE) ?: return bytes
+        val turned = android.graphics.Bitmap.createBitmap(
+            bitmap, 0, 0, bitmap.width, bitmap.height,
+            android.graphics.Matrix().apply { setRotate(degrees.toFloat()) }, true,
+        )
+        return java.io.ByteArrayOutputStream().use {
+            turned.compress(android.graphics.Bitmap.CompressFormat.JPEG, PREVIEW_QUALITY, it)
+            it.toByteArray()
+        }
     }
 
     /**
@@ -1761,6 +1929,7 @@ object CameraPhotos {
     private const val URGENT = 0
     private const val PREVIEW = 1
     private const val IMPORT = 2
+    private const val BACKFILL = 3
 
     private const val PRIMARY_JOIN_TIMEOUT_MS = 40_000
     private const val FALLBACK_JOIN_TIMEOUT_MS = 35_000
@@ -1772,10 +1941,12 @@ object CameraPhotos {
     private const val SYNCS_FILE = "camera-syncs.json"
     private const val SYNCS_KEPT = 3
     private const val THUMBNAIL_HEAD = 128 * 1024
-    private const val PREFETCH_COUNT = 16
+    private const val PREFETCH_COUNT = 24
+    private const val BACKFILL_START_DELAY_MS = 250L
+    private const val FAST_THUMB_MAX_FAILURES = 3
     private const val PREVIEWS_DIR = "camera-previews"
-    private const val RAW_TILES_DIR = "camera-raw-tiles"
-    private const val RAW_TILE_WAIT_PREFIX = "raw-tile|"
+    private const val FAST_TILES_DIR = "camera-fast-tiles"
+    private const val FAST_TILE_WAIT_PREFIX = "fast-tile|"
     private const val OLD_PREVIEWS_DIR = "camera-thumbs"
     private const val PREVIEW_QUALITY = 88
     /** A tile's preview made from a copy on the phone: as large as the camera's own small one. */

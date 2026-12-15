@@ -419,6 +419,68 @@ class FujiPtpTest {
         }
     }
 
+    @Test
+    fun `thumb calls GetThumb 0x100A and returns jpeg bytes on OK`() {
+        FakeCamera { _, _ -> FujiPtp.RC_OK to JPEG }.use { camera ->
+            val bytes = camera.ptp().use { it.thumb(42) }
+            assertArrayEquals(JPEG, bytes)
+            assertEquals(listOf(FujiPtp.OC_GET_THUMB to listOf(42)), camera.asked)
+        }
+    }
+
+    @Test
+    fun `thumb returns null on error, empty, or non-jpeg payload`() {
+        FakeCamera { _, _ -> FujiPtp.RC_OPERATION_NOT_SUPPORTED to null }.use { camera ->
+            assertNull(camera.ptp().use { it.thumb(42) })
+        }
+        FakeCamera { _, _ -> FujiPtp.RC_OK to ByteArray(0) }.use { camera ->
+            assertNull(camera.ptp().use { it.thumb(42) })
+        }
+        FakeCamera { _, _ -> FujiPtp.RC_OK to byteArrayOf(0x00, 0x01, 0x02, 0x03) }.use { camera ->
+            assertNull(camera.ptp().use { it.thumb(42) })
+        }
+    }
+
+    @Test
+    fun `transact handles zero, single, and multi-packet data payloads`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            val mock = Thread {
+                runCatching {
+                    server.accept().use { accepted ->
+                        val input = java.io.DataInputStream(accepted.getInputStream())
+                        val output = accepted.getOutputStream()
+                        repeat(3) { step ->
+                            val length = Integer.reverseBytes(input.readInt())
+                            val body = ByteBuffer.wrap(ByteArray(length - 4).also { input.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
+                            body.short
+                            val code = body.short.toInt() and 0xFFFF
+                            val id = body.int
+                            when (step) {
+                                0 -> { /* zero data packets */ }
+                                1 -> output.write(FujiPtp.container(2, code, id, byteArrayOf(10, 20, 30)))
+                                2 -> {
+                                    output.write(FujiPtp.container(2, code, id, byteArrayOf(1, 2, 3)))
+                                    output.write(FujiPtp.container(2, code, id, byteArrayOf(4, 5)))
+                                }
+                            }
+                            output.write(FujiPtp.container(3, FujiPtp.RC_OK, id, ByteArray(0)))
+                            output.flush()
+                        }
+                    }
+                }
+            }.apply { start() }
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(server.inetAddress, server.localPort), 1_000)
+                socket.soTimeout = 2_000
+                val ptp = FujiPtp.over(socket)
+                assertArrayEquals(ByteArray(0), ptp.transact(FujiPtp.OC_GET_THUMB, 1).data)
+                assertArrayEquals(byteArrayOf(10, 20, 30), ptp.transact(FujiPtp.OC_GET_THUMB, 2).data)
+                assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), ptp.transact(FujiPtp.OC_GET_THUMB, 3).data)
+            }
+            mock.join(2_000)
+        }
+    }
+
     /**
      * A camera on the loopback answering each operation as [answer] says: a
      * response code and the data, if any. [hangUp] closes the connection at

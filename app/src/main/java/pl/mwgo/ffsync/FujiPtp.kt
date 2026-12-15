@@ -51,7 +51,10 @@ class FujiPtp private constructor(private val socket: Socket) {
         output.write(command(CONTAINER_COMMAND, code, id, params))
         if (out != null) output.write(container(CONTAINER_DATA, code, id, out))
         output.flush()
-        val data = ByteArrayOutputStream()
+        // Zero-copy fast path: almost every PTP reply (including 1 MiB download chunks and
+        // GetThumb) arrives in a single CONTAINER_DATA packet; avoid intermediate ByteArrayOutputStream copies.
+        var firstData: ByteArray? = null
+        var extraData: ByteArrayOutputStream? = null
         while (true) {
             val length = readU32()
             val type = readU16()
@@ -59,12 +62,24 @@ class FujiPtp private constructor(private val socket: Socket) {
             readU32()
             val body = ByteArray(length - HEADER).also { input.readFully(it) }
             when (type) {
-                CONTAINER_DATA -> data.write(body)
+                CONTAINER_DATA -> {
+                    val first = firstData
+                    if (first == null) {
+                        firstData = body
+                    } else {
+                        val stream = extraData ?: ByteArrayOutputStream(first.size + body.size).also {
+                            it.write(first)
+                            extraData = it
+                        }
+                        stream.write(body)
+                    }
+                }
                 CONTAINER_RESPONSE -> {
                     val buffer = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN)
                     val responseParams = List(body.size / 4) { buffer.int }
-                    trace?.invoke("<- 0x%04X data %d B".format(responseCode, data.size()))
-                    return Response(responseCode, responseParams, data.toByteArray())
+                    val payload = extraData?.toByteArray() ?: firstData ?: EMPTY_BYTES
+                    trace?.invoke("<- 0x%04X data %d B".format(responseCode, payload.size))
+                    return Response(responseCode, responseParams, payload)
                 }
                 else -> throw PtpException("Unexpected container type $type")
             }
@@ -103,6 +118,19 @@ class FujiPtp private constructor(private val socket: Socket) {
     fun events(): Map<Int, Int> = parseEvents(getProperty(DPC_EVENTS))
 
     fun objectInfo(handle: Int): ObjectInfo = parseObjectInfo(handle, call(OC_GET_OBJECT_INFO, handle).data)
+
+    /**
+     * Camera-generated thumbnail via standard PTP GetThumb (0x100A), matching
+     * Fujifilm XApp's FTL_PTP_GetThumb: single round-trip with no prior
+     * GetObjectInfo, serving JPEG, RAF, and MOV thumbnails (~8–25 KiB).
+     * Returns null when the camera refuses or sends non-JPEG data.
+     */
+    fun thumb(handle: Int): ByteArray? {
+        val response = transact(OC_GET_THUMB, handle)
+        if (response.code != RC_OK || response.data.size < 4) return null
+        if (response.data[0] != 0xFF.toByte() || response.data[1] != 0xD8.toByte()) return null
+        return response.data
+    }
 
     /**
      * What [objectInfo] says of a picture, read property by property with
@@ -158,6 +186,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val OC_OPEN_SESSION = 0x1002
         const val OC_CLOSE_SESSION = 0x1003
         const val OC_GET_OBJECT_INFO = 0x1008
+        const val OC_GET_THUMB = 0x100A
         const val OC_DELETE_OBJECT = 0x100B
         const val OC_GET_DEVICE_PROP_VALUE = 0x1015
         const val OC_SET_DEVICE_PROP_VALUE = 0x1016
@@ -238,6 +267,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         /** Asked for before connecting: the window the SYN offers is fixed then, see [prepare]. */
         const val RECEIVE_BUFFER = 1024 * 1024
         private const val INPUT_BUFFER = 64 * 1024
+        private val EMPTY_BYTES = ByteArray(0)
 
         private const val HEADER = 12
         private const val ALIGNMENT = 512L

@@ -55,6 +55,52 @@ class CameraListingTest {
         assertFalse(CameraListing.sameObject(quick, null))
     }
 
+    // region Progressive newest-first listing
+
+    @Test
+    fun orderNewestFirstReversesAscendingAndPreservesDescending() {
+        val handles = listOf(1, 2, 3, 4, 5)
+        // Standard Fuji ascending handle order: last handle has newer date -> reverse.
+        assertEquals(
+            listOf(5, 4, 3, 2, 1),
+            CameraListing.orderNewestFirst(handles, "20261214T100000", "20261215T120000"),
+        )
+        // Already newest-first -> preserve.
+        assertEquals(
+            listOf(1, 2, 3, 4, 5),
+            CameraListing.orderNewestFirst(handles, "20261215T120000", "20261214T100000"),
+        )
+        // Equal, missing, or invalid dates -> default to reversed (highest handle first).
+        assertEquals(
+            listOf(5, 4, 3, 2, 1),
+            CameraListing.orderNewestFirst(handles, "20261215T120000", "20261215T120000"),
+        )
+        assertEquals(
+            listOf(5, 4, 3, 2, 1),
+            CameraListing.orderNewestFirst(handles, null, "20261215T120000"),
+        )
+        assertEquals(
+            listOf(5, 4, 3, 2, 1),
+            CameraListing.orderNewestFirst(handles, "2", "20261215T120000"),
+        )
+        assertEquals(listOf(42), CameraListing.orderNewestFirst(listOf(42), null, null))
+        assertEquals(emptyList<Int>(), CameraListing.orderNewestFirst(emptyList(), null, null))
+    }
+
+    @Test
+    fun splitInitialBatchSeparatesVisibleHeadFromBackgroundTail() {
+        val thirty = (30 downTo 1).toList()
+        val (initial, tail) = CameraListing.splitInitialBatch(thirty, initialLimit = 24)
+        assertEquals((30 downTo 7).toList(), initial)
+        assertEquals((6 downTo 1).toList(), tail)
+
+        val small = listOf(5, 4, 3)
+        assertEquals(small to emptyList<Int>(), CameraListing.splitInitialBatch(small, initialLimit = 24))
+        assertEquals(emptyList<Int>() to emptyList<Int>(), CameraListing.splitInitialBatch(emptyList(), initialLimit = 24))
+    }
+
+    // endregion
+
     // region Raw and JPEG of one shot
 
     private fun photo(name: String, taken: Long, handle: Int? = 1, key: String = "AA|$taken|$name") =
