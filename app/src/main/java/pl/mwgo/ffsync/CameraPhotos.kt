@@ -138,6 +138,14 @@ object CameraPhotos {
     @Volatile private var cameraPhotos: List<FujiPtp.ObjectInfo> = emptyList()
     /** Active SD card slot (0xD244) on multi-slot bodies; 0 on single-slot bodies. */
     @Volatile private var activeSlot: Int = 0
+    /**
+     * Last (slot, handle) prepared via GetObjectInfo (0x1008). Fujifilm firmware
+     * requires 0x1008 on the exact handle immediately before GetThumb (0x100A)
+     * or GetPartialObject (0x101B); otherwise the camera silently hangs.
+     */
+    @Volatile private var lastInfoTarget: CameraListing.SlotHandle? = null
+    /** Keys whose inline GetThumb JPEG is currently being oriented/written on [previewProcessor]. */
+    private val inlineThumbWriting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Told by the camera in this session that it deletes nothing: not asked again until the next. */
     @Volatile private var deleteRefused = false
     /** Per-session fast GetThumb (0x100A) diagnostics & circuit-breaker counters. */
@@ -501,6 +509,7 @@ object CameraPhotos {
         Diagnostics.note("Camera session open in ${ptpOpenMs}ms")
         ptp = session
         activeSlot = 0
+        lastInfoTarget = null
         deleteRefused = false
         fastThumbLogged = false
         fastThumbSuccess = 0
@@ -577,6 +586,7 @@ object CameraPhotos {
 
     private class BackfillState(
         val address: String,
+        val raws: Boolean,
         val primarySlot: Int,
         val handles: List<CameraListing.SlotHandle>,
         val answered: LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>,
@@ -600,6 +610,7 @@ object CameraPhotos {
             return false
         }
         activeSlot = targetSlot
+        lastInfoTarget = null
         Diagnostics.note("Switched card slot to ${FujiPtp.slotLabel(targetSlot)} in ${tookMs}ms")
         if (prime) {
             // Re-bind the camera's active handle index to the newly selected SD card slot.
@@ -607,6 +618,14 @@ object CameraPhotos {
             session.transact(FujiPtp.OC_GET_DEVICE_PROP_VALUE, FujiPtp.DPC_OBJECT_COUNT)
         }
         return true
+    }
+
+    /** Calls GetObjectInfo (0x1008) and tracks the active camera object for immediate GetThumb/GetPartialObject pairing. */
+    private fun readObjectInfo(session: FujiPtp, handle: Int, slot: Int): FujiPtp.ObjectInfo {
+        lastInfoTarget = null
+        return session.objectInfo(handle, slot).also {
+            lastInfoTarget = CameraListing.SlotHandle(slot, handle)
+        }
     }
 
     private fun readHandleInfo(
@@ -621,7 +640,7 @@ object CameraPhotos {
             reader.read(
                 target.handle,
                 quick = { handle -> session.objectInfoFast(handle, target.slot) },
-                slow = { handle -> session.objectInfo(handle, target.slot) },
+                slow = { handle -> readObjectInfo(session, handle, target.slot) },
             )
         } catch (error: FujiPtp.PtpException) {
             Log.w(Prefs.TAG, "No info for picture ${target.handle} on ${FujiPtp.slotLabel(target.slot)}: ${error.message}")
@@ -632,6 +651,76 @@ object CameraPhotos {
         } catch (error: Exception) {
             Log.w(Prefs.TAG, "No info for picture ${target.handle} on ${FujiPtp.slotLabel(target.slot)}: ${error.message}")
             null
+        }
+    }
+
+    /**
+     * Fetches GetThumb (0x100A) inline right after GetObjectInfo (0x1008) while
+     * [target] is already active in the camera's object register. Eliminates a
+     * second 0x1008 round-trip (~74 ms) per tile and pre-warms the grid cache
+     * on [previewProcessor] before the grid even opens.
+     */
+    private fun inlineFetchFastThumb(
+        context: Context,
+        session: FujiPtp,
+        address: String,
+        raws: Boolean,
+        target: CameraListing.SlotHandle,
+        info: FujiPtp.ObjectInfo,
+    ) {
+        if (downloading) return
+        if (CameraListing.needsObjectInfoBeforeThumb(lastInfoTarget, target)) return
+        if (fastThumbSuccess == 0 && fastThumbFailures >= FAST_THUMB_MAX_FAILURES) return
+        if (!(info.isJpeg || info.isVideo || (raws && info.isRaw))) return
+        val photoKey = key(address, info)
+        if (previewFile(context, photoKey).exists()) return
+        val tileFile = fastTileFile(context, photoKey)
+        if (tileFile.exists() || photoKey in inlineThumbWriting) return
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val fast = try {
+            session.thumb(target.handle)
+        } catch (error: java.io.IOException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(Prefs.TAG, "Inline GetThumb failed for ${info.filename}: ${error.message}")
+            null
+        }
+        if (fast != null) {
+            fastThumbSuccess++
+            val tookMs = android.os.SystemClock.elapsedRealtime() - startedAt
+            if (!fastThumbLogged) {
+                fastThumbLogged = true
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(fast, 0, fast.size, bounds)
+                Diagnostics.note("First GetThumb (0x100A): ${bounds.outWidth}x${bounds.outHeight}, ${fast.size} B in ${tookMs}ms (inline)")
+            }
+            inlineThumbWriting.add(photoKey)
+            previewProcessor.execute {
+                try {
+                    val oriented = runCatching { orientFastThumb(fast) }.getOrNull() ?: fast
+                    if (!tileFile.exists()) writeFileAtomically(tileFile, oriented)
+                } finally {
+                    inlineThumbWriting.remove(photoKey)
+                }
+            }
+        } else {
+            fastThumbFailures++
+            if (fastThumbSuccess == 0 && fastThumbFailures == FAST_THUMB_MAX_FAILURES) {
+                Diagnostics.note("GetThumb (0x100A) unavailable; falling back to GetObjectInfo + GetPartialObject")
+            }
+        }
+    }
+
+    private fun writeFileAtomically(target: File, bytes: ByteArray) {
+        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+        runCatching {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+        }.onFailure {
+            tmp.delete()
         }
     }
 
@@ -702,10 +791,9 @@ object CameraPhotos {
         if (handles.isEmpty() && count > 0) handles = (1..count).toList()
         Diagnostics.note(
             "Slot $label: count=$count, handles=${handles.size} (${raw.size} B), " +
-                "0x9054=0x%04X(${extInfo.data.size}B), 0x9050=${searchDesc.data.size}B, " +
+                "0x9054=${"0x%04X".format(extInfo.code)}(${extInfo.data.size}B), 0x9050=${searchDesc.data.size}B, " +
                 "0x9052=${searchMode?.let { "${it.size}B[${FujiPtp.hexPreview(it, 16)}]" } ?: "n/a"}, " +
-                "0xD22B=[${FujiPtp.hexPreview(d22b.data, 8)}], 0x9053=${dates.data.size}B[${FujiPtp.hexPreview(dates.data, 20)}]"
-                    .format(extInfo.code),
+                "0xD22B=[${FujiPtp.hexPreview(d22b.data, 8)}], 0x9053=${dates.data.size}B[${FujiPtp.hexPreview(dates.data, 20)}]",
         )
         if (handles.size <= 1) {
             val storages = session.storageIds()
@@ -716,14 +804,14 @@ object CameraPhotos {
             }
             Diagnostics.note(
                 "Slot $label fallback probe: storages=${storages.joinToString(",") { "0x%X".format(it) }.ifEmpty { "none" }}, " +
-                    "0x1006=0x%04X(${numRes.params.firstOrNull() ?: 0}), 0x1007=${stdHandles.size} handles"
-                        .format(numRes.code),
+                    "0x1006=${"0x%04X".format(numRes.code)}(${numRes.params.firstOrNull() ?: 0}), 0x1007=${stdHandles.size} handles",
             )
             if (stdHandles.size > handles.size) {
                 Diagnostics.note("Slot $label using 0x1007 standard handles (${stdHandles.size} > ${handles.size})")
                 handles = stdHandles
             }
         }
+        lastInfoTarget = null
         return handles
     }
 
@@ -734,23 +822,9 @@ object CameraPhotos {
         val peers = FujiPtp.peerSlots(initialSlot)
         Diagnostics.note("Card slot status 0xD244=$initialSlot (${FujiPtp.slotLabel(initialSlot)}), peer slots=$peers")
 
-        val handlesBySlot = LinkedHashMap<Int, List<Int>>()
-        handlesBySlot[initialSlot] = querySlotHandles(session, initialSlot)
-        for (peer in peers) {
-            if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
-            handlesBySlot[peer] = querySlotHandles(session, peer)
-        }
-
-        val primarySlot = CameraListing.choosePrimarySlot(handlesBySlot.mapValues { it.value.size }, initialSlot)
-        val orderedSlots = CameraListing.orderSlotsForListing(handlesBySlot, primarySlot)
-        val allHandles = orderedSlots.flatMap { (slot, slotHandles) ->
-            slotHandles.map { handle -> CameraListing.SlotHandle(slot, handle) }
-        }
-        val slotSummary = handlesBySlot.entries.joinToString(", ") { (slot, list) -> "${FujiPtp.slotLabel(slot)}=${list.size}" }
-        Diagnostics.note("Camera total ${allHandles.size} handles ($slotSummary), primary=${FujiPtp.slotLabel(primarySlot)}")
-
         val prefs = Prefs(context)
         val address = prefs.cameraAddress
+        val raws = prefs.cameraRaw
         val fastListEnabled = CameraWifiPlan.shouldUseFastList(
             settingEnabled = prefs.cameraFastList,
             cameraAddress = address,
@@ -768,17 +842,16 @@ object CameraPhotos {
         val known = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>()
         val checked = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo?>()
         val read = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>()
-        val primaryRemaining = mutableListOf<CameraListing.SlotHandle>()
-        val secondaryRemaining = mutableListOf<CameraListing.SlotHandle>()
+        val processedSlots = HashSet<Int>()
 
-        // Read secondary slots before primarySlot so the session naturally ends on
-        // primarySlot without an extra 0xD244 switch before grid thumbnails start.
-        val readOrder = orderedSlots.filter { it.first != primarySlot } + orderedSlots.filter { it.first == primarySlot }
-        for ((slot, slotHandles) in readOrder) {
+        fun probeSlotCache(slot: Int, slotHandles: List<Int>, inlineProbes: Boolean): List<Int> {
             val cachedForSlot = cached.filterKeys { it.slot == slot }.mapKeys { it.key.handle }
             val probeHandles = CameraListing.probes(slotHandles, cachedForSlot)
             val checkedForSlot = probeHandles.associateWith { handle ->
-                readHandleInfo(reader, session, attempt, CameraListing.SlotHandle(slot, handle))
+                val sh = CameraListing.SlotHandle(slot, handle)
+                readHandleInfo(reader, session, attempt, sh)?.also { info ->
+                    if (inlineProbes) inlineFetchFastThumb(context, session, address, raws, sh, info)
+                }
             }
             checkedForSlot.forEach { (handle, item) -> checked[CameraListing.SlotHandle(slot, handle)] = item }
             val trustedSlot = CameraListing.trusted(checkedForSlot, cachedForSlot)
@@ -793,6 +866,50 @@ object CameraPhotos {
                 Prefs.TAG,
                 "Slot ${FujiPtp.slotLabel(slot)}: known=${slotHandles.size - unread.size}, unread=${unread.size}",
             )
+            return unread
+        }
+
+        fun eagerReadTinySlot(slot: Int, slotHandles: List<Int>) {
+            if (!CameraListing.shouldEagerlyReadSlot(slotHandles.size, peers.isNotEmpty())) return
+            val unread = probeSlotCache(slot, slotHandles, inlineProbes = true)
+            unread.asReversed().forEach { handle ->
+                val sh = CameraListing.SlotHandle(slot, handle)
+                readHandleInfo(reader, session, attempt, sh)?.let { info ->
+                    read[sh] = info
+                    inlineFetchFastThumb(context, session, address, raws, sh, info)
+                }
+            }
+            processedSlots += slot
+        }
+
+        val handlesBySlot = LinkedHashMap<Int, List<Int>>()
+        val initialHandles = querySlotHandles(session, initialSlot)
+        handlesBySlot[initialSlot] = initialHandles
+        eagerReadTinySlot(initialSlot, initialHandles)
+        for (peer in peers) {
+            if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
+            val peerHandles = querySlotHandles(session, peer)
+            handlesBySlot[peer] = peerHandles
+            eagerReadTinySlot(peer, peerHandles)
+        }
+
+        val primarySlot = CameraListing.choosePrimarySlot(handlesBySlot.mapValues { it.value.size }, initialSlot)
+        val orderedSlots = CameraListing.orderSlotsForListing(handlesBySlot, primarySlot)
+        val allHandles = orderedSlots.flatMap { (slot, slotHandles) ->
+            slotHandles.map { handle -> CameraListing.SlotHandle(slot, handle) }
+        }
+        val slotSummary = handlesBySlot.entries.joinToString(", ") { (slot, list) -> "${FujiPtp.slotLabel(slot)}=${list.size}" }
+        Diagnostics.note("Camera total ${allHandles.size} handles ($slotSummary), primary=${FujiPtp.slotLabel(primarySlot)}")
+
+        val primaryRemaining = mutableListOf<CameraListing.SlotHandle>()
+        val secondaryRemaining = mutableListOf<CameraListing.SlotHandle>()
+
+        // Read secondary slots before primarySlot (preferring the already-active slot first)
+        // so the session naturally ends on primarySlot without ping-ponging 0xD244.
+        val readOrder = CameraListing.orderSlotsForRead(orderedSlots, primarySlot, activeSlot)
+        for ((slot, slotHandles) in readOrder) {
+            if (slot in processedSlots) continue
+            val unread = probeSlotCache(slot, slotHandles, inlineProbes = false)
             if (unread.isEmpty()) continue
             val batchLimit = when {
                 downloading -> Int.MAX_VALUE
@@ -804,7 +921,11 @@ object CameraPhotos {
                 val firstHandle = unread.first()
                 val lastSh = CameraListing.SlotHandle(slot, lastHandle)
                 val firstSh = CameraListing.SlotHandle(slot, firstHandle)
-                val lastInfo = readHandleInfo(reader, session, attempt, lastSh)?.also { read[lastSh] = it }
+                val lastInfo = readHandleInfo(reader, session, attempt, lastSh)?.also { info ->
+                    read[lastSh] = info
+                    // Highest handle is normally the newest shot (tile #0): grab its thumb while 0x1008 is hot.
+                    inlineFetchFastThumb(context, session, address, raws, lastSh, info)
+                }
                 val firstInfo = if (firstHandle != lastHandle) {
                     readHandleInfo(reader, session, attempt, firstSh)?.also { read[firstSh] = it }
                 } else {
@@ -819,18 +940,24 @@ object CameraPhotos {
                         val detail = context.getString(R.string.photos_step_list_count, read.size, initialBatch.size)
                         main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
                     }
-                    readHandleInfo(reader, session, attempt, sh)?.let { read[sh] = it }
+                    readHandleInfo(reader, session, attempt, sh)?.let { info ->
+                        read[sh] = info
+                        inlineFetchFastThumb(context, session, address, raws, sh, info)
+                    }
                 }
                 val tailHandles = tail.map { CameraListing.SlotHandle(slot, it) }.filter { it !in read }
                 if (slot == primarySlot) primaryRemaining += tailHandles else secondaryRemaining += tailHandles
             } else {
-                unread.forEachIndexed { index, handle ->
+                unread.asReversed().forEachIndexed { index, handle ->
                     if (index % LIST_PROGRESS_EVERY == 0) {
                         val detail = context.getString(R.string.photos_step_list_count, index, unread.size)
                         main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
                     }
                     val sh = CameraListing.SlotHandle(slot, handle)
-                    readHandleInfo(reader, session, attempt, sh)?.let { read[sh] = it }
+                    readHandleInfo(reader, session, attempt, sh)?.let { info ->
+                        read[sh] = info
+                        inlineFetchFastThumb(context, session, address, raws, sh, info)
+                    }
                 }
             }
         }
@@ -842,7 +969,7 @@ object CameraPhotos {
         val listMs = android.os.SystemClock.elapsedRealtime() - listStartMs
         Diagnostics.note(
             "Initial list ready in ${listMs}ms (asked ${checked.size + read.size}, " +
-                "backfill ${remaining.size}): ${reader.summary()}",
+                "inlineThumbs=$fastThumbSuccess, backfill ${remaining.size}): ${reader.summary()}",
         )
         val answered = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>(known.size + checked.size + read.size + remaining.size)
         answered.putAll(known)
@@ -856,7 +983,7 @@ object CameraPhotos {
                 "newest ${cameraPhotos.maxByOrNull { it.captureDate }}",
         )
         if (remaining.isEmpty()) return null
-        return BackfillState(address, primarySlot, allHandles, answered, ArrayDeque(remaining), reader, listStartMs)
+        return BackfillState(address, raws, primarySlot, allHandles, answered, ArrayDeque(remaining), reader, listStartMs)
     }
 
     /**
@@ -875,7 +1002,10 @@ object CameraPhotos {
                     // Yield immediately if visible tiles, a full-screen tap, or an import is waiting.
                     if (queried > 0 && worker.queue.isNotEmpty()) break
                     val target = state.remaining.removeFirst()
-                    readHandleInfo(state.reader, session, attempt, target)?.let { state.answered[target] = it }
+                    readHandleInfo(state.reader, session, attempt, target)?.let { info ->
+                        state.answered[target] = info
+                        inlineFetchFastThumb(context, session, state.address, state.raws, target, info)
+                    }
                     queried++
                 }
             } catch (error: java.util.concurrent.CancellationException) {
@@ -1018,6 +1148,7 @@ object CameraPhotos {
             }
             val code = runCatching {
                 if (!ensureSlot(session, info.slot)) return@runCatching null
+                lastInfoTarget = null
                 session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code
             }.getOrNull()
             Log.i(Prefs.TAG, "Deleted ${info.filename} on the camera, thrown away before: ${code?.let { "0x%04X".format(it) }}")
@@ -1168,6 +1299,7 @@ object CameraPhotos {
         network = null
         cameraPhotos = emptyList()
         activeSlot = 0
+        lastInfoTarget = null
         progress = null
         if (!dropped) letGo()
     }
@@ -1638,7 +1770,7 @@ object CameraPhotos {
             val target = if (photo.isRaw && siblings[photo.key] != null) siblings.getValue(photo.key) else photo
             if (target.uri != null || target.handle == null) continue
             if (previewFile(app, target.key).exists()) continue
-            if (fastTileFile(app, target.key).exists()) continue
+            if (fastTileFile(app, target.key).exists() || target.key in inlineThumbWriting) continue
             thumbnail(app, photo, urgent = false, sibling = siblings[photo.key], batch = batch, rank = queued) {}
             queued++
         }
@@ -1727,7 +1859,7 @@ object CameraPhotos {
                 val bytes = raw?.let { processRawPreview(it) }
                 if (bytes != null) {
                     val saveTo = if (raw.isFullPreview) fullFile else targetFile
-                    if (!saveTo.exists()) runCatching { saveTo.writeBytes(bytes) }
+                    if (!saveTo.exists()) writeFileAtomically(saveTo, bytes)
                 }
                 main.post {
                     if (issued == generation && state is State.Ready && importing == null) scheduleRest()
@@ -1845,15 +1977,21 @@ object CameraPhotos {
     /**
      * Pure PTP network stage: reads only what the camera must serve over Wi-Fi.
      *
-     * For non-urgent grid tiles, calls standard PTP GetThumb (0x100A) first — matching
-     * official XApp's FTL_PTP_GetThumb (1 round-trip, ~20–45 ms, no GetObjectInfo needed,
-     * works for JPEG, RAF, and MOV). Falls back to GetObjectInfo + GetPartialObject if a
-     * body refuses 0x100A; full-screen viewer requests ([urgent] = true) always fetch the
-     * high-resolution 640×480 / full embedded RAF preview into [PREVIEWS_DIR].
+     * For non-urgent grid tiles, pairs GetObjectInfo (0x1008) with standard PTP
+     * GetThumb (0x100A) — matching official XApp's ImportImageModel.readImageInfoAndThumbnail
+     * (reusing the active 0x1008 object when [lastInfoTarget] already matches). Falls back
+     * to GetPartialObject (reusing the cached ObjectInfo) if a body refuses 0x100A;
+     * full-screen viewer requests ([urgent] = true) always fetch the high-resolution
+     * 640×480 / full embedded RAF preview into [PREVIEWS_DIR].
      */
     private fun fetchRawPreview(session: FujiPtp, handle: Int, slot: Int, urgent: Boolean): RawPreview? {
         if (!ensureSlot(session, slot)) return null
+        val target = CameraListing.SlotHandle(slot, handle)
+        var cachedInfo: FujiPtp.ObjectInfo? = null
         if (!urgent && (fastThumbSuccess > 0 || fastThumbFailures < FAST_THUMB_MAX_FAILURES)) {
+            if (CameraListing.needsObjectInfoBeforeThumb(lastInfoTarget, target)) {
+                cachedInfo = readObjectInfo(session, handle, slot)
+            }
             val startedAt = android.os.SystemClock.elapsedRealtime()
             val fast = session.thumb(handle)
             if (fast != null) {
@@ -1874,7 +2012,7 @@ object CameraPhotos {
         }
         // Not in the download's mode: the camera answers about half a second sooner. It serves
         // a file only once asked for its info, and leaves a read without it to time out.
-        val info = session.objectInfo(handle, slot)
+        val info = cachedInfo ?: readObjectInfo(session, handle, slot)
         if (info.isRaw) {
             if (!urgent) {
                 val head = FujiPtp.rafThumbnailHead(THUMBNAIL_HEAD) { offset, size -> session.partial(handle, offset, size) }
@@ -2049,9 +2187,10 @@ object CameraPhotos {
     private fun download(context: Context, handle: Int, slot: Int, stoppable: Boolean, issued: Int, position: Pair<Int, Int>): Uri {
         val session = ptp ?: throw java.io.IOException("no session")
         if (!ensureSlot(session, slot)) throw FujiPtp.PtpException("Could not switch to card slot $slot")
+        lastInfoTarget = null
         session.setProperty16(FujiPtp.DPC_COMPRESS, 2)
         try {
-            val info = session.objectInfo(handle, slot)
+            val info = readObjectInfo(session, handle, slot)
             val prefs = Prefs(context)
             val taken = taken(info.captureDate)
             val part = partFile(context, key(prefs.cameraAddress, info))
@@ -2163,6 +2302,7 @@ object CameraPhotos {
             }
             return uri
         } finally {
+            lastInfoTarget = null
             runCatching { session.setProperty16(FujiPtp.DPC_COMPRESS, 0) }
         }
     }

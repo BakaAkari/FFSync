@@ -17,8 +17,8 @@ internal object CameraListing {
     /** Uniquely identifies an object on a multi-slot body, where handle numbers restart per slot. */
     data class SlotHandle(val slot: Int, val handle: Int)
 
-    /** Newest unread pictures read synchronously on the primary slot before the grid opens. */
-    const val INITIAL_LIST_BATCH = 24
+    /** Newest unread pictures read synchronously (with inline thumbnails) on the primary slot before the grid opens. */
+    const val INITIAL_LIST_BATCH = 15
     /** Newest unread pictures read synchronously on secondary card slots so recent shots from both cards appear immediately. */
     const val SECONDARY_INITIAL_BATCH = 4
     /** Older unread pictures queried per background backfill chunk (below PREVIEW and IMPORT). */
@@ -55,6 +55,39 @@ internal object CameraListing {
             .filter { it.value.isNotEmpty() }
             .sortedWith(compareByDescending<Map.Entry<Int, List<Int>>> { it.key == primarySlot }.thenByDescending { it.value.size })
             .map { it.key to it.value }
+
+    /**
+     * Orders slots for metadata reads so the camera ends on [primarySlot] while
+     * avoiding an unnecessary switch away from [activeSlot] if [activeSlot] is
+     * a non-primary slot with unread items.
+     */
+    fun orderSlotsForRead(
+        orderedSlots: List<Pair<Int, List<Int>>>,
+        primarySlot: Int,
+        activeSlot: Int,
+    ): List<Pair<Int, List<Int>>> {
+        val nonPrimary = orderedSlots
+            .filter { it.first != primarySlot }
+            .sortedByDescending { it.first == activeSlot }
+        val primary = orderedSlots.filter { it.first == primarySlot }
+        return nonPrimary + primary
+    }
+
+    /**
+     * Returns true when a slot enumerated during dual-slot discovery has few
+     * enough handles to read immediately while that slot is already active,
+     * eliminating a round-trip 0xD244 slot switch later.
+     */
+    fun shouldEagerlyReadSlot(handleCount: Int, hasPeerSlots: Boolean): Boolean =
+        hasPeerSlots && handleCount in 1..SECONDARY_INITIAL_BATCH
+
+    /**
+     * Fujifilm firmware requires GetObjectInfo (0x1008) on the exact target
+     * handle immediately before GetThumb (0x100A); calling 0x100A on a
+     * different handle causes the camera to silently hang until socket timeout.
+     */
+    fun needsObjectInfoBeforeThumb(lastInfoTarget: SlotHandle?, target: SlotHandle): Boolean =
+        lastInfoTarget != target
 
     /**
      * Deduplicates identical copies across dual-slot Backup cards (same

@@ -90,13 +90,14 @@ class CameraListingTest {
     @Test
     fun splitInitialBatchSeparatesVisibleHeadFromBackgroundTail() {
         val thirty = (30 downTo 1).toList()
-        val (initial, tail) = CameraListing.splitInitialBatch(thirty, initialLimit = 24)
-        assertEquals((30 downTo 7).toList(), initial)
-        assertEquals((6 downTo 1).toList(), tail)
+        val (initial, tail) = CameraListing.splitInitialBatch(thirty)
+        assertEquals(CameraListing.INITIAL_LIST_BATCH, initial.size)
+        assertEquals(30 - CameraListing.INITIAL_LIST_BATCH, tail.size)
+        assertEquals((30 downTo 31 - CameraListing.INITIAL_LIST_BATCH).toList(), initial)
 
         val small = listOf(5, 4, 3)
-        assertEquals(small to emptyList<Int>(), CameraListing.splitInitialBatch(small, initialLimit = 24))
-        assertEquals(emptyList<Int>() to emptyList<Int>(), CameraListing.splitInitialBatch(emptyList(), initialLimit = 24))
+        assertEquals(small to emptyList<Int>(), CameraListing.splitInitialBatch(small, initialLimit = 15))
+        assertEquals(emptyList<Int>() to emptyList<Int>(), CameraListing.splitInitialBatch(emptyList(), initialLimit = 15))
     }
 
     // endregion
@@ -118,6 +119,40 @@ class CameraListingTest {
             primarySlot = 3,
         )
         assertEquals(listOf(3 to listOf(10, 11, 12), 1 to listOf(1, 2)), ordered)
+    }
+
+    @Test
+    fun orderSlotsForReadAvoidsSwitchingAwayFromActiveNonPrimarySlotAndEndsOnPrimary() {
+        val ordered = listOf(1 to (1..500).toList(), 2 to (1..500).toList(), 3 to (1..10).toList())
+        // Active slot 2 is non-primary -> read slot 2 first (0 switches), then 3, then primary 1 last.
+        val readOrder = CameraListing.orderSlotsForRead(ordered, primarySlot = 1, activeSlot = 2)
+        assertEquals(listOf(2, 3, 1), readOrder.map { it.first })
+
+        // Active slot IS primary -> secondary slots read first, ending on primary.
+        val primaryActive = CameraListing.orderSlotsForRead(
+            listOf(2 to (1..1000).toList(), 1 to listOf(2)),
+            primarySlot = 2,
+            activeSlot = 2,
+        )
+        assertEquals(listOf(1, 2), primaryActive.map { it.first })
+    }
+
+    @Test
+    fun shouldEagerlyReadSlotOnlyForSmallMultiSlotCards() {
+        assertFalse(CameraListing.shouldEagerlyReadSlot(0, hasPeerSlots = true))
+        assertTrue(CameraListing.shouldEagerlyReadSlot(1, hasPeerSlots = true))
+        assertTrue(CameraListing.shouldEagerlyReadSlot(CameraListing.SECONDARY_INITIAL_BATCH, hasPeerSlots = true))
+        assertFalse(CameraListing.shouldEagerlyReadSlot(CameraListing.SECONDARY_INITIAL_BATCH + 1, hasPeerSlots = true))
+        assertFalse(CameraListing.shouldEagerlyReadSlot(1, hasPeerSlots = false))
+    }
+
+    @Test
+    fun needsObjectInfoBeforeThumbRequiresExactSlotAndHandleMatch() {
+        val target = CameraListing.SlotHandle(slot = 2, handle = 0x3E9)
+        assertTrue(CameraListing.needsObjectInfoBeforeThumb(null, target))
+        assertTrue(CameraListing.needsObjectInfoBeforeThumb(CameraListing.SlotHandle(2, 0x3D2), target))
+        assertTrue(CameraListing.needsObjectInfoBeforeThumb(CameraListing.SlotHandle(1, 0x3E9), target))
+        assertFalse(CameraListing.needsObjectInfoBeforeThumb(CameraListing.SlotHandle(2, 0x3E9), target))
     }
 
     @Test
