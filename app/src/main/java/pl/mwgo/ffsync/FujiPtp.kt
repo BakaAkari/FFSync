@@ -5,6 +5,8 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -250,6 +252,8 @@ class FujiPtp private constructor(private val socket: Socket) {
         private const val CONTAINER_RESPONSE = 3
         private const val INIT_COMMAND_REQUEST = 1
         private const val INIT_FAIL = 5
+        private const val INIT_BUSY_RETRIES = 6
+        private const val INIT_BUSY_DELAY_MS = 500L
         private const val FUJI_PROTOCOL_VERSION = 0x8F53E4F2.toInt()
         private val GUID = intArrayOf(0x5D48A5AD, 0x0B7FB287, 0xD0DED5D3.toInt(), 0)
 
@@ -270,22 +274,35 @@ class FujiPtp private constructor(private val socket: Socket) {
             name: String,
             bind: (Socket) -> Unit,
             timeoutMs: Int = 7_000,
+            busyRetryDelayMs: Long = INIT_BUSY_DELAY_MS,
         ): FujiPtp {
             val socket = Socket()
             try {
                 prepare(socket, bind)
                 socket.connect(InetSocketAddress(host, port), minOf(5_000, timeoutMs))
                 socket.soTimeout = timeoutMs
+                val packet = initPacket(name, socket.localAddress)
+                val output = socket.getOutputStream()
                 val stream = DataInputStream(socket.getInputStream())
-                socket.getOutputStream().apply { write(initPacket(name)); flush() }
-                val length = Integer.reverseBytes(stream.readInt())
-                if (length < 8 || length > 64 * 1024) {
-                    throw PtpException("Unexpected init packet length $length")
-                }
-                val reply = ByteArray(length - 4).also { stream.readFully(it) }
-                val type = le(reply).int
-                if (type == INIT_FAIL) {
+                var busyAttempts = 0
+                while (true) {
+                    output.write(packet)
+                    output.flush()
+                    val length = Integer.reverseBytes(stream.readInt())
+                    if (length < 8 || length > 64 * 1024) {
+                        throw PtpException("Unexpected init packet length $length")
+                    }
+                    val reply = ByteArray(length - 4).also { stream.readFully(it) }
+                    val type = le(reply).int
+                    if (type != INIT_FAIL) break
                     val reason = if (reply.size >= 8) le(reply).apply { position(4) }.int else 0
+                    // Matches libFTLPTPIP.so MngPTP::Open(): retry Init_Command_Request on the
+                    // same TCP socket when the camera answers RC_BUSY (0x2019), avoiding a
+                    // disconnect that triggers a ~2 s TCP listener restart on the body.
+                    if (reason == RC_BUSY && ++busyAttempts < INIT_BUSY_RETRIES) {
+                        if (busyRetryDelayMs > 0) Thread.sleep(busyRetryDelayMs)
+                        continue
+                    }
                     throw PtpException("The camera refused the connection (0x%X)".format(reason), reason)
                 }
                 val ptp = FujiPtp(socket)
@@ -493,9 +510,17 @@ class FujiPtp private constructor(private val socket: Socket) {
         /** Down to a 512 byte boundary: read from anywhere else, the camera serves a file many times slower. */
         fun aligned(offset: Long): Long = offset and -ALIGNMENT
 
-        fun initPacket(name: String): ByteArray {
+        fun initPacket(name: String, clientAddress: InetAddress? = null): ByteArray {
             val buffer = le(82).putInt(82).putInt(INIT_COMMAND_REQUEST).putInt(FUJI_PROTOCOL_VERSION)
-            GUID.forEach { buffer.putInt(it) }
+            buffer.putInt(GUID[0]).putInt(GUID[1]).putInt(GUID[2])
+            val ip = (clientAddress as? Inet4Address)?.address
+            if (ip != null && ip.size == 4) {
+                // Matches libFTLPTPIP.so MngTCPIP::GetHostAddress() + MngPTP::Open():
+                // sin_addr byte-reversed and stored little-endian at offset 24..27.
+                buffer.put(ip[3]).put(ip[2]).put(ip[1]).put(ip[0])
+            } else {
+                buffer.putInt(GUID[3])
+            }
             val chars = name.take(26).toByteArray(Charsets.UTF_16LE)
             buffer.put(chars)
             return buffer.array()

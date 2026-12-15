@@ -27,8 +27,76 @@ class FujiPtpTest {
             byteArrayOf(0xAD.toByte(), 0xA5.toByte(), 0x48, 0x5D, 0x87.toByte(), 0xB2.toByte(), 0x7F, 0x0B),
             packet.copyOfRange(12, 20),
         )
+        assertArrayEquals(byteArrayOf(0, 0, 0, 0), packet.copyOfRange(24, 28))
         assertEquals("Pixel", String(packet.copyOfRange(28, 38), Charsets.UTF_16LE))
         assertEquals(0, packet[38].toInt())
+    }
+
+    @Test
+    fun `init packet embeds client ipv4 in reverse byte order at offset 24`() {
+        val packet = FujiPtp.initPacket("OPPO-Find-N6", InetAddress.getByName("192.168.0.132"))
+        assertEquals(82, packet.size)
+        assertArrayEquals(
+            byteArrayOf(0x84.toByte(), 0x00, 0xA8.toByte(), 0xC0.toByte()),
+            packet.copyOfRange(24, 28),
+        )
+        assertEquals("OPPO-Find-N6", String(packet.copyOfRange(28, 52), Charsets.UTF_16LE))
+        assertEquals(0, packet[52].toInt())
+    }
+
+    @Test
+    fun `open retries init on the same socket after RC_BUSY before succeeding`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            val initPackets = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+            val accepts = java.util.concurrent.atomic.AtomicInteger(0)
+            val mockCamera = Thread {
+                runCatching {
+                    server.accept().use { accepted ->
+                        accepts.incrementAndGet()
+                        val input = java.io.DataInputStream(accepted.getInputStream())
+                        val output = accepted.getOutputStream()
+                        // First two Init_Command_Request packets answered with INIT_FAIL + RC_BUSY (0x2019).
+                        repeat(2) {
+                            val len = Integer.reverseBytes(input.readInt())
+                            val rest = ByteArray(len - 4).also { input.readFully(it) }
+                            initPackets += le(4).putInt(len).array() + rest
+                            output.write(le(12).putInt(12).putInt(5).putInt(FujiPtp.RC_BUSY).array())
+                            output.flush()
+                        }
+                        // Third Init_Command_Request succeeds with INIT_ACK (type 2).
+                        val len = Integer.reverseBytes(input.readInt())
+                        val rest = ByteArray(len - 4).also { input.readFully(it) }
+                        initPackets += le(4).putInt(len).array() + rest
+                        output.write(le(12).putInt(12).putInt(2).putInt(1).array())
+                        output.flush()
+                        // Then answer OpenSession (0x1002) with RC_OK.
+                        val cmdLen = Integer.reverseBytes(input.readInt())
+                        val cmdBody = ByteBuffer.wrap(ByteArray(cmdLen - 4).also { input.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
+                        cmdBody.short // type
+                        cmdBody.short // code
+                        val txId = cmdBody.int
+                        output.write(FujiPtp.container(3, FujiPtp.RC_OK, txId, ByteArray(0)))
+                        output.flush()
+                    }
+                }
+            }.apply { start() }
+
+            val ptp = FujiPtp.open(
+                host = server.inetAddress.hostAddress!!,
+                port = server.localPort,
+                name = "OPPO-Find-N6",
+                bind = {},
+                timeoutMs = 2_000,
+                busyRetryDelayMs = 10L,
+            )
+            ptp.abort()
+            mockCamera.join(2_000)
+
+            assertEquals("must reuse the same TCP socket across RC_BUSY retries", 1, accepts.get())
+            assertEquals(3, initPackets.size)
+            // Loopback 127.0.0.1 reversed is [1, 0, 0, 127].
+            assertArrayEquals(byteArrayOf(1, 0, 0, 127), initPackets[0].copyOfRange(24, 28))
+        }
     }
 
     @Test

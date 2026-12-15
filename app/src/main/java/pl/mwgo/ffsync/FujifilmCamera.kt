@@ -22,8 +22,37 @@ object FujifilmNames {
     // X-E5, X-T50, X-S20, X-H2S, X-Pro3, X-M5, X100VI, GFX100S II, ...; while pairing
     // some bodies give the maker first, "FUJIFILM GFX100S II", and older ones "FinePix".
     private val pattern = Regex("^(X-[A-Z]|X\\d|GFX|FUJIFILM|FINEPIX)", RegexOption.IGNORE_CASE)
+    // Official XApp enforces [A-Za-z0-9*,-./:=_] up to 26 chars for both BLE DEVICE_NAME
+    // (85B9163E) and PTP/IP Init_Command_Request; spaces or non-ASCII (e.g. Chinese)
+    // characters cause GFX100S II firmware to silently ignore Init_Command_Request.
+    private val disallowedPhoneChars = Regex("[^A-Za-z0-9*,\\-./:=_]+")
+    private const val MAX_PHONE_NAME_LENGTH = 26
+    private const val FALLBACK_PHONE_NAME = "FFSync"
 
     fun looksLikeCamera(name: String?): Boolean = name != null && pattern.containsMatchIn(name.trim())
+
+    /**
+     * Normalises a phone name to Fujifilm's ASCII terminal-name charset (`[A-Za-z0-9*,-./:=_]`,
+     * max 26 chars), falling back to [fallbackModel] and then `"FFSync"` when the primary name
+     * contains fewer than two ASCII alphanumeric characters (e.g. a purely non-Latin name).
+     */
+    fun sanitizePhoneName(raw: String?, fallbackModel: String? = null): String {
+        fun clean(value: String?): String = value.orEmpty()
+            .trim()
+            .replace(disallowedPhoneChars, "-")
+            .trim('-')
+            .take(MAX_PHONE_NAME_LENGTH)
+            .trimEnd('-')
+
+        fun usable(value: String): Boolean =
+            value.count { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' } >= 2
+
+        val primary = clean(raw)
+        if (usable(primary)) return primary
+        val model = clean(fallbackModel)
+        if (usable(model)) return model
+        return FALLBACK_PHONE_NAME
+    }
 }
 
 /**
@@ -64,9 +93,10 @@ object FujifilmCamera {
         "Download/${Prefs(context).cameraName.ifEmpty { context.getString(R.string.camera_default_name) }}/"
 
     /** How the camera knows this phone: written at every connection and sent when joining its Wi-Fi. */
-    fun phoneName(context: Context): String =
-        android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME)
-            ?: android.os.Build.MODEL
+    fun phoneName(context: Context): String = FujifilmNames.sanitizePhoneName(
+        raw = android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME),
+        fallbackModel = android.os.Build.MODEL,
+    )
 
     fun hasBluetooth(context: Context): Boolean =
         context.getSystemService(BluetoothManager::class.java)?.adapter != null

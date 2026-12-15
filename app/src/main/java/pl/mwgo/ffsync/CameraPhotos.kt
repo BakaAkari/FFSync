@@ -363,6 +363,7 @@ object CameraPhotos {
 
     private fun connectWithRetries(context: Context, available: Network, attempt: Int): FujiPtp {
         val name = FujifilmCamera.phoneName(context)
+        Diagnostics.note("Opening PTP as $name")
         val deadline = System.currentTimeMillis() + CONNECT_WINDOW_MS
         var last: Exception? = null
         var tries = 0

@@ -342,8 +342,10 @@ class CameraLinkService : Service() {
 
     /** What XApp sends before the camera obeys its shutter, see FujifilmGeo.IDENTIFICATION_NUMBER. */
     private fun introduce() {
+        val phoneName = FujifilmCamera.phoneName(this)
+        Diagnostics.note("Introduced to ${prefs.cameraName} as $phoneName")
         characteristic(FujifilmGeo.IDENTIFICATION_NUMBER)?.let { enqueue { gatt?.readCharacteristic(it) == true } }
-        characteristic(FujifilmGeo.DEVICE_NAME)?.let { enqueue { write(it, FujifilmGeo.deviceName(FujifilmCamera.phoneName(this))) } }
+        characteristic(FujifilmGeo.DEVICE_NAME)?.let { enqueue { write(it, FujifilmGeo.deviceName(phoneName)) } }
         characteristic(FujifilmGeo.APPLICATION_INFORMATION)?.let { enqueue { write(it, FujifilmGeo.XAPP_INFORMATION) } }
         characteristic(FujifilmGeo.POWER_KEY_STATE)?.let { enqueue { gatt?.readCharacteristic(it) == true } }
     }
