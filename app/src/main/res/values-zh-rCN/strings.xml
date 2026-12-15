@@ -458,4 +458,19 @@
     <string name="cache_cleared">已清理 %1$s 图像缓存</string>
     <string name="cache_cleared_empty">图像缓存已为空</string>
     <string name="cache_explanation">仅保存相机缩略图、预览图与相册网格缓存以加快浏览。超出 256 MB 会按 LRU 自动回收最旧缓存，删卡、清卡或导图后也会自动清理孤儿文件；绝不会删除已导入手机系统相册的原图。</string>
+
+    <!-- v0.6 Obsidian Studio Compose 导航与极简控制。 -->
+    <string name="tab_camera">相机</string>
+    <string name="tab_shutter">快门</string>
+    <string name="tab_settings">设置</string>
+    <string name="shutter_mode_single">单拍</string>
+    <string name="shutter_mode_timer">定时</string>
+    <string name="shutter_mode_bulb">B 门</string>
+    <string name="shutter_mode_interval">延时</string>
+    <string name="hub_tile_gallery">相册</string>
+    <string name="hub_tile_pro">专业快门</string>
+    <string name="hub_tile_trash">回收站</string>
+    <string name="hub_bg_link">后台监听与自动连接</string>
+    <string name="action_close">关闭</string>
+    <string name="settings_all_devices">全部蓝牙</string>
 </resources>

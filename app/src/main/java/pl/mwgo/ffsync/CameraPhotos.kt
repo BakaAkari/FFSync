@@ -366,10 +366,12 @@ object CameraPhotos {
 
     /** Extracts the connected Wi-Fi center frequency (MHz) for channel-hinted scans on future connects. */
     private fun connectedFrequencyMhz(context: Context, manager: ConnectivityManager, available: Network): Int {
-        val fromCaps = runCatching {
-            val info = manager.getNetworkCapabilities(available)?.transportInfo as? android.net.wifi.WifiInfo
-            info?.frequency ?: 0
-        }.getOrDefault(0)
+        val fromCaps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val info = manager.getNetworkCapabilities(available)?.transportInfo as? android.net.wifi.WifiInfo
+                info?.frequency ?: 0
+            }.getOrDefault(0)
+        } else 0
         if (CameraWifiPlan.isValidWifiFrequencyMhz(fromCaps)) return fromCaps
         @Suppress("DEPRECATION")
         val fromManager = runCatching {
@@ -1443,7 +1445,7 @@ object CameraPhotos {
         val selection = window?.let { "${MediaStore.MediaColumns.DATE_TAKEN} >= ? AND ${MediaStore.MediaColumns.DATE_TAKEN} <= ?" }
         val selectionArgs = window?.let { arrayOf(it.first.toString(), it.last.toString()) }
         val onPhone = HashMap<String, MutableList<Copy>>()
-        if (window != null) listOf(
+        if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) listOf(
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             // Where a raw goes that the pictures collection would not take, see insert.
@@ -2788,7 +2790,10 @@ object CameraPhotos {
         if (uri != null) return uri
         Log.i(Prefs.TAG, "${info.filename} into Download instead")
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, FujifilmCamera.downloadsFolder(context))
-        return resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+        val downloads = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else pictures
+        return resolver.insert(downloads, values)
             ?: throw IllegalStateException("MediaStore refused ${info.filename}")
     }
 

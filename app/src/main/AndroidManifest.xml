@@ -84,7 +84,8 @@
             android:name=".CameraActivity"
             android:exported="false"
             android:label="@string/title_camera"
-            android:parentActivityName=".ShutterActivity" />
+            android:parentActivityName=".ShutterActivity"
+            android:theme="@style/Theme.FFSync.Studio" />
 
         <activity
             android:name=".PhotoViewerActivity"
@@ -137,7 +138,8 @@
         <service
             android:name=".CameraPresenceService"
             android:exported="true"
-            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE"
+            tools:targetApi="s">
             <intent-filter>
                 <action android:name="android.companion.CompanionDeviceService" />
             </intent-filter>

@@ -472,4 +472,34 @@
     <string name="cache_cleared">Cleared %1$s of image cache</string>
     <string name="cache_cleared_empty">Image cache is already empty</string>
     <string name="cache_explanation">Stores camera thumbnails, previews, and local grid tiles for fast browsing. Automatically capped at 256 MB (oldest evicted first) and cleaned when SD card photos are deleted or imported. Never deletes original photos imported to your phone gallery.</string>
+
+    <!-- v0.6 Obsidian Studio Compose navigation and minimalist controls. -->
+    <string name="brand_fuji" translatable="false">FUJI</string>
+    <string name="brand_link" translatable="false">LINK</string>
+    <string name="tab_camera">Camera</string>
+    <string name="tab_shutter">Shutter</string>
+    <string name="tab_settings">Settings</string>
+    <string name="shutter_mode_single">Single</string>
+    <string name="shutter_mode_timer">Timer</string>
+    <string name="shutter_mode_bulb">Bulb</string>
+    <string name="shutter_mode_interval">Interval</string>
+    <string name="hub_tile_gallery">Gallery</string>
+    <string name="hub_tile_pro">Pro</string>
+    <string name="hub_tile_trash">Trash</string>
+    <string name="hub_bg_link">Background auto-link</string>
+    <string name="pill_wifi" translatable="false">WI-FI</string>
+    <string name="pill_ble" translatable="false">BLE</string>
+    <string name="pill_linking" translatable="false">LINKING</string>
+    <string name="pill_error" translatable="false">ERROR</string>
+    <string name="pill_off" translatable="false">OFF</string>
+    <string name="pill_offline" translatable="false">STANDBY</string>
+    <string name="shutter_dial_fire" translatable="false">FIRE</string>
+    <string name="shutter_dial_hold" translatable="false">HOLD</string>
+    <string name="shutter_dial_start" translatable="false">START</string>
+    <string name="shutter_dial_stop" translatable="false">STOP</string>
+    <string name="shutter_dial_ready" translatable="false">READY</string>
+    <string name="shutter_dial_offline" translatable="false">OFFLINE</string>
+    <string name="action_close">Close</string>
+    <string name="settings_cache_cap" translatable="false">CAP 256 MB</string>
+    <string name="settings_all_devices">All BLE</string>
 </resources>
