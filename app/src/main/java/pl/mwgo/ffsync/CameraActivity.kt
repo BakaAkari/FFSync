@@ -39,7 +39,7 @@ import pl.mwgo.ffsync.ui.theme.FujiLinkTheme
 
 /**
  * Standalone Camera Settings screen (launched from Gallery / Intents),
- * backed by the exact same Obsidian Studio Compose settings UI as ShutterActivity Tab 2.
+ * backed by the exact same paginated zero-scroll Compose settings UI as ShutterActivity Tab 2.
  */
 class CameraActivity : ScreenActivity() {
 
@@ -53,6 +53,7 @@ class CameraActivity : ScreenActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
         controller = SettingsController(this) { stateTick++ }
+        val xappInstalled = packageManager.getLaunchIntentForPackage("com.fujifilm.xapp") != null
 
         setContent {
             FujiLinkTheme {
@@ -107,7 +108,9 @@ class CameraActivity : ScreenActivity() {
                         FujiSettingsScreen(
                             stateTick = stateTick,
                             settings = controller.state,
-                            bottomPadding = 28.dp,
+                            bottomPadding = 24.dp,
+                            xappInstalled = xappInstalled,
+                            onOpenXApp = { FujifilmCamera.openXApp(this@CameraActivity) },
                             onSelectCamera = controller::selectCamera,
                             onToggleAutoSwitch = controller::setAutoSwitch,
                             onToggleNearbyScan = controller::toggleNearbyScan,

@@ -473,4 +473,11 @@
     <string name="hub_bg_link">后台监听与自动连接</string>
     <string name="action_close">关闭</string>
     <string name="settings_all_devices">全部蓝牙</string>
+    <string name="hub_tile_status">状态</string>
+    <string name="hub_tile_switch">机身</string>
+    <string name="settings_page_cameras">相机</string>
+    <string name="settings_page_transfer">传输</string>
+    <string name="settings_page_system">系统</string>
+    <string name="shutter_predelay_chip">预延迟 %1$s</string>
+    <string name="shutter_frame_exp_chip">曝光 %1$s</string>
 </resources>

@@ -4,16 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
-import android.net.Uri
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.Size
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -28,7 +23,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,7 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -82,7 +75,7 @@ import java.util.concurrent.Executors
 
 /**
  * Flagship Obsidian Studio × Fujifilm Compose application shell.
- * Hosts three floating-glass tabs: Camera Hub, Machined Pro Shutter, and Minimalist Settings.
+ * Hosts three zero-scroll floating-glass tabs: Camera Hub, Machined Shutter, and Paginated Settings.
  */
 class ShutterActivity : ScreenActivity() {
 
@@ -293,44 +286,19 @@ class ShutterActivity : ScreenActivity() {
         val app = applicationContext
         val generation = ++recentGeneration
         recentLoader.execute {
-            val local = runCatching { CameraPhotos.photos(app).filter { it.uri != null } }.getOrDefault(emptyList())
-            val thumbs = local.asSequence()
-                .take(RECENT_TRIES)
-                .mapNotNull { photo -> photo.uri?.let { decodeThumb(app, it, RECENT_THUMB_PX) } }
-                .take(RECENT_COUNT)
-                .toList()
+            val count = runCatching { CameraPhotos.photos(app).count { it.uri != null } }.getOrDefault(0)
             main.post {
-                if (generation != recentGeneration || isDestroyed) {
-                    thumbs.forEach(Bitmap::recycle)
-                    return@post
-                }
-                recentSnapshot = RecentPhotosSnapshot(count = local.size, thumbs = thumbs)
+                if (generation != recentGeneration || isDestroyed) return@post
+                recentSnapshot = RecentPhotosSnapshot(count = count)
             }
         }
     }
-
-    private fun decodeThumb(context: Context, uri: Uri, side: Int): Bitmap? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.contentResolver.loadThumbnail(uri, Size(side, side), null)
-        } else {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            var sample = 1
-            while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= side) sample *= 2
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-            }
-        }
-    }.getOrNull()
 
     companion object {
         /** Opened to join the camera's Wi-Fi straight away. */
         const val EXTRA_CONNECT = "connect"
         /** Opened for the shutter itself, from the gallery: never sent on to the gallery. */
         const val EXTRA_SHUTTER = "shutter"
-        private const val RECENT_COUNT = 4
-        private const val RECENT_TRIES = 12
-        private const val RECENT_THUMB_PX = 220
     }
 }
 
@@ -362,7 +330,6 @@ private fun FujiLinkAppShell(
     val shaderTime by rememberShaderTime()
 
     val status = remember(stateTick) { CameraStatus.current(context, prefs) }
-    val activeName = remember(stateTick) { prefs.cameraName }
     val runningSeq = remember(stateTick) { CameraLinkService.currentSequenceState() as? ShutterSequence.State.Running }
 
     val (topText, topColor, topPulsing) = when (status) {
@@ -416,7 +383,7 @@ private fun FujiLinkAppShell(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            // Precision Fujifilm Brand Header + Quick Multi-Camera Switcher Pill
+            // Precision Brand Header (matches Lumix Link 1:1, tap opens multi-camera switcher)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -427,58 +394,43 @@ private fun FujiLinkAppShell(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { showSwitcher = true }
-                        .padding(vertical = 3.dp),
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (status.linked) FujiColors.Emerald else FujiColors.Vermilion),
+                            .background(FujiColors.Emerald),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    if (activeName.isNotEmpty()) {
-                        Text(
-                            text = activeName,
-                            color = FujiColors.TextPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.brand_fuji),
-                            color = FujiColors.Emerald,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 2.2.sp,
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(R.string.brand_link),
-                            color = FujiColors.TextPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 2.2.sp,
-                        )
-                    }
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        text = stringResource(R.string.brand_fuji),
+                        color = FujiColors.Emerald,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.4.sp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.brand_link),
+                        color = FujiColors.TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 2.4.sp,
+                    )
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         imageVector = FujiIcons.ChevronDown,
                         contentDescription = stringResource(R.string.switcher_open),
-                        tint = FujiColors.TextSecondary,
-                        modifier = Modifier.size(16.dp),
+                        tint = FujiColors.TextMuted,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
 
                 Spacer(Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
                 StatusPill(text = topText, dotColor = topColor, pulsing = topPulsing)
             }
 
@@ -503,15 +455,13 @@ private fun FujiLinkAppShell(
                         recent = recent,
                         tilt = tilt,
                         shaderTime = shaderTime,
-                        xappInstalled = xappInstalled,
+                        onOpenSwitcher = { showSwitcher = true },
                         onOpenTelemetry = { showTelemetry = true },
                         onOpenGallery = onOpenGallery,
-                        onOpenShutterTab = { currentTab = 1 },
                         onOpenTrash = onOpenTrash,
                         onPrimaryWifiAction = onPrimaryWifiAction,
                         onConnectWifiDirectly = onConnectWifiDirectly,
                         onToggleBackgroundLink = onToggleBackgroundLink,
-                        onOpenXApp = onOpenXApp,
                     )
 
                     1 -> FujiShutterScreen(
@@ -524,6 +474,8 @@ private fun FujiLinkAppShell(
                     else -> FujiSettingsScreen(
                         stateTick = stateTick,
                         settings = settingsController.state,
+                        xappInstalled = xappInstalled,
+                        onOpenXApp = onOpenXApp,
                         onSelectCamera = settingsController::selectCamera,
                         onToggleAutoSwitch = settingsController::setAutoSwitch,
                         onToggleNearbyScan = settingsController::toggleNearbyScan,

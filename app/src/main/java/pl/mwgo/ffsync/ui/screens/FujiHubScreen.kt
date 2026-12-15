@@ -19,17 +19,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -41,12 +40,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -78,13 +75,12 @@ data class RecentPhotosSnapshot(
 )
 
 /**
- * Minimalist Fujifilm Camera Hub (Tab 0):
- * - Hero hardware card with active GFX/X body silhouette, EBC optical coating shader,
- *   tilt-reactive metallic rim, monospace spec plate, and live telemetry pills.
- * - Live transfer progress card (only shown when importing / joining Wi-Fi).
- * - Primary Wi-Fi Sync / Connect / Disconnect action.
- * - Recent 4-frame filmstrip card (tap to browse gallery, long-press to import).
- * - Three tactile utility tiles (Gallery, Pro Shutter, Trash) + clean auto-link toggle.
+ * Minimalist Fujifilm Camera Hub (Tab 0) — matches Lumix Link's calm, zero-clutter,
+ * non-scrolling single-screen layout:
+ * 1. Hardware Hero Card (body silhouette + EBC coating + metallic rim + live telemetry chips)
+ * 2. Primary Wi-Fi Sync / Connect CTA (or instant Gallery / Disconnect jump deck when live)
+ * 3. Three precision tiles: Gallery (tap browse / long-press sync), Status (GPS & Clock), Trash
+ * 4. Single clean toggle card: Background Auto-Link
  */
 @Composable
 fun FujiHubScreen(
@@ -92,15 +88,13 @@ fun FujiHubScreen(
     recent: RecentPhotosSnapshot,
     tilt: DeviceTilt,
     shaderTime: Float,
-    xappInstalled: Boolean,
+    onOpenSwitcher: () -> Unit,
     onOpenTelemetry: () -> Unit,
     onOpenGallery: (directSync: Boolean) -> Unit,
-    onOpenShutterTab: () -> Unit,
     onOpenTrash: () -> Unit,
     onPrimaryWifiAction: () -> Unit,
     onConnectWifiDirectly: () -> Unit,
     onToggleBackgroundLink: (Boolean) -> Unit,
-    onOpenXApp: () -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { Prefs(context) }
@@ -152,24 +146,22 @@ fun FujiHubScreen(
 
     val geoLabel = stringResource(R.string.chip_studio_geo)
     val formatLabel = stringResource(if (prefs.cameraRaw) R.string.chip_studio_raw else R.string.chip_studio_jpg)
-    val cardLabel = stringResource(if (prefs.cameraDeleteAllowed) R.string.chip_studio_delete else R.string.chip_studio_protect)
 
     val chips = buildList {
-        if (wifiJoined) add(Triple("WI-FI", FujiColors.Emerald, true))
         if (bleReady) add(Triple("BLE", FujiColors.Emerald, true))
-        if (prefs.cameraGeoEnabled) add(Triple(geoLabel, FujiColors.Emerald, true))
+        if (wifiJoined) add(Triple("WI-FI", FujiColors.Emerald, true))
+        if (prefs.cameraGeoEnabled && bleReady) add(Triple(geoLabel, FujiColors.Emerald, true))
         add(Triple(formatLabel, if (prefs.cameraRaw) FujiColors.BrassBright else FujiColors.TextSecondary, false))
-        add(Triple(cardLabel, if (!prefs.cameraDeleteAllowed) FujiColors.TextSecondary else FujiColors.Amber, false))
     }
 
+    // Strict zero-vertical-scroll layout matching Lumix Link HubScreen rhythm
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp)
-            .padding(top = 6.dp, bottom = 108.dp),
+            .padding(top = 8.dp, bottom = 104.dp),
     ) {
-        // Hardware Hero Showcase Card (AGSL EBC Coating + Tilt-Reactive Metallic Rim)
+        // 1. Hardware Hero Showcase Card (AGSL EBC Coating + Tilt-Reactive Metallic Rim)
         val heroShape = RoundedCornerShape(26.dp)
         Column(
             modifier = Modifier
@@ -180,15 +172,16 @@ fun FujiHubScreen(
                     cornerRadius = 26.dp,
                     strokeWidth = 1.25.dp,
                     rimColor = if (linked) FujiColors.Emerald else FujiColors.Brass,
-                    glow = if (linked) 0.65f else 0.32f,
+                    glow = if (linked) 0.62f else 0.34f,
                     tilt = tilt,
                     time = shaderTime,
                 )
-                .clickable(onClick = onOpenTelemetry),
+                .clickable(onClick = onOpenSwitcher),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 216.dp, max = 252.dp)
                     .height(248.dp)
                     .lensCoatingOverlay(tilt = tilt, time = shaderTime, linked = linked),
             ) {
@@ -213,42 +206,23 @@ fun FujiHubScreen(
                         .fillMaxSize()
                         .background(
                             Brush.horizontalGradient(
-                                0f to Color(0xE0090B0F),
-                                0.54f to Color(0x88090B0F),
+                                0f to Color(0xDC0B0D12),
+                                0.52f to Color(0x880B0D12),
                                 1f to Color.Transparent,
                             ),
                         ),
                 )
 
-                // Top-right subtle telemetry cue
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 18.dp, end = 16.dp)
-                        .clip(CircleShape)
-                        .background(FujiColors.Glass)
-                        .border(0.7.dp, FujiColors.GlassHighlight.copy(alpha = 0.14f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.hero_telemetry_hint),
-                        color = FujiColors.TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.6.sp,
-                    )
-                }
-
-                // Top-left camera nameplate & live status
+                // Top-left camera nameplate & live status (pure Lumix geometry, no corner badges)
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 20.dp, top = 22.dp, end = 124.dp),
+                        .padding(start = 22.dp, top = 24.dp, end = 128.dp),
                 ) {
                     Text(
                         text = displayName,
                         color = FujiColors.TextPrimary,
-                        fontSize = 22.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.3).sp,
                         maxLines = 1,
@@ -269,28 +243,28 @@ fun FujiHubScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(7.5.dp)
                                 .clip(CircleShape)
                                 .background(dotColor),
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = stateLine,
                             color = FujiColors.TextSecondary,
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                // Bottom-left monospace telemetry chips
+                // Bottom-left live telemetry chips
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     chips.forEach { (label, color, emeraldBg) ->
@@ -303,225 +277,170 @@ fun FujiHubScreen(
                 }
             }
 
-            // Offer direct saved Wi-Fi join when Bluetooth is offline but camera AP is visible
-            val offerWifi = !bleReady && photosState !is CameraPhotos.State.Ready && !busy && wifiReachable
+            // Inline compact transfer progress strip inside hero card (zero extra scroll height)
             AnimatedVisibility(
-                visible = offerWifi,
+                visible = importing != null || busy,
                 enter = expandVertically(FujiMotion.spatialDefault()) + fadeIn(FujiMotion.effectsDefault()),
                 exit = shrinkVertically(FujiMotion.spatialFast()) + fadeOut(FujiMotion.effectsFast()),
             ) {
-                Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
-                    TactileSurface(
-                        onClick = onConnectWifiDirectly,
-                        cornerRadius = 14.dp,
-                        backgroundColor = FujiColors.SurfaceElevated,
-                        borderColor = FujiColors.Emerald.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+                ) {
+                    val transferLabel = when {
+                        importing != null -> progress?.let(CameraTransfer::describeWithEta)
+                            ?: stringResource(R.string.photos_progress, importing.first + 1, importing.second)
+                        photosState is CameraPhotos.State.Busy -> photosState.detail ?: stringResource(photosState.step)
+                        else -> stringResource(R.string.status_connecting)
+                    }
+                    val speed = progress?.bytesPerSecond?.takeIf { it > 0 }?.let { "${CameraTransfer.megabytes(it)}/s" }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(FujiIcons.Wifi, null, tint = FujiColors.EmeraldBright, modifier = Modifier.size(17.dp))
+                        Text(
+                            text = transferLabel,
+                            color = FujiColors.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (speed != null) {
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.camera_wifi_connect),
+                                text = speed,
                                 color = FujiColors.EmeraldBright,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
-                }
-            }
-        }
-
-        // Live Transfer Progress Card (only rendered while busy or actively importing)
-        AnimatedVisibility(
-            visible = importing != null || busy,
-            enter = expandVertically(FujiMotion.spatialDefault()) + fadeIn(FujiMotion.effectsDefault()),
-            exit = shrinkVertically(FujiMotion.spatialFast()) + fadeOut(FujiMotion.effectsFast()),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 14.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(FujiColors.Surface)
-                    .border(1.dp, FujiColors.Emerald.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
-            ) {
-                val transferLabel = when {
-                    importing != null -> progress?.let(CameraTransfer::describeWithEta)
-                        ?: stringResource(R.string.photos_progress, importing.first + 1, importing.second)
-                    photosState is CameraPhotos.State.Busy -> photosState.detail ?: stringResource(photosState.step)
-                    else -> stringResource(R.string.status_connecting)
-                }
-                val speed = progress?.bytesPerSecond?.takeIf { it > 0 }?.let { "${CameraTransfer.megabytes(it)}/s" }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = transferLabel,
-                        color = FujiColors.TextPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (speed != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = speed,
-                            color = FujiColors.EmeraldBright,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                    Spacer(Modifier.height(7.dp))
+                    if (importing != null) {
+                        val pct = (progress?.let(CameraTransfer::overallPercent)
+                            ?: (importing.first * 100 / importing.second.coerceAtLeast(1))) / 100f
+                        LinearProgressIndicator(
+                            progress = { pct.coerceIn(0f, 1f) },
+                            color = FujiColors.Emerald,
+                            trackColor = FujiColors.SurfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = FujiColors.Emerald,
+                            trackColor = FujiColors.SurfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape),
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                if (importing != null) {
-                    val pct = (progress?.let(CameraTransfer::overallPercent)
-                        ?: (importing.first * 100 / importing.second.coerceAtLeast(1))) / 100f
-                    LinearProgressIndicator(
-                        progress = { pct.coerceIn(0f, 1f) },
-                        color = FujiColors.Emerald,
-                        trackColor = FujiColors.SurfaceElevated,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape),
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        color = FujiColors.Emerald,
-                        trackColor = FujiColors.SurfaceElevated,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape),
-                    )
-                }
             }
-        }
 
-        // Primary Hardware Action (Wi-Fi Sync / Stop / Disconnect)
-        val primaryText = when {
-            CameraPhotos.downloading -> stringResource(R.string.empty_action_stop)
-            wifiJoined -> stringResource(R.string.dock_disconnect)
-            busy -> stringResource(R.string.status_connecting)
-            else -> stringResource(R.string.dock_sync)
-        }
-        val primaryDestructive = wifiJoined || CameraPhotos.downloading
-        FujiActionButton(
-            text = primaryText,
-            destructive = primaryDestructive,
-            icon = if (primaryDestructive) FujiIcons.Stop else FujiIcons.Wifi,
-            enabled = !busy || CameraPhotos.downloading || wifiJoined,
-            height = 56.dp,
-            cornerRadius = 18.dp,
-            tilt = tilt,
-            time = shaderTime,
-            onClick = onPrimaryWifiAction,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 16.dp),
-        )
-
-        // Recent Filmstrip Gallery Card (tap = Gallery, long-press = Direct Sync)
-        TactileSurface(
-            onClick = { onOpenGallery(false) },
-            onLongClick = { onOpenGallery(true) },
-            cornerRadius = 20.dp,
-            backgroundColor = FujiColors.Surface,
-            borderColor = FujiColors.Border,
-            contentAlignment = Alignment.CenterStart,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 14.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            // Instant jump deck inside hero when Wi-Fi session is active (exact Lumix pattern)
+            AnimatedVisibility(
+                visible = wifiJoined,
+                enter = expandVertically(FujiMotion.spatialDefault()) + fadeIn(FujiMotion.effectsDefault()),
+                exit = shrinkVertically(FujiMotion.spatialFast()) + fadeOut(FujiMotion.effectsFast()),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(FujiIcons.Gallery, null, tint = FujiColors.TextPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(9.dp))
+                    FujiActionButton(
+                        text = stringResource(R.string.hub_tile_gallery),
+                        icon = FujiIcons.Gallery,
+                        height = 48.dp,
+                        cornerRadius = 15.dp,
+                        tilt = tilt,
+                        time = shaderTime,
+                        onClick = { onOpenGallery(false) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TactileSurface(
+                        onClick = onPrimaryWifiAction,
+                        cornerRadius = 15.dp,
+                        backgroundColor = if (CameraPhotos.downloading) FujiColors.VermilionDim else FujiColors.SurfaceElevated,
+                        borderColor = if (CameraPhotos.downloading) FujiColors.Vermilion.copy(alpha = 0.6f)
+                        else FujiColors.BorderBright.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
                         Text(
-                            text = stringResource(R.string.shutter_browse_title),
-                            color = FujiColors.TextPrimary,
-                            fontSize = 15.sp,
+                            text = stringResource(
+                                if (CameraPhotos.downloading) R.string.empty_action_stop else R.string.dock_disconnect,
+                            ),
+                            color = if (CameraPhotos.downloading) FujiColors.VermilionBright else FujiColors.TextPrimary,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (recent.count > 0) {
-                            Text(
-                                text = pluralStringResource(R.plurals.photos_count, recent.count, recent.count),
-                                color = FujiColors.TextSecondary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Icon(FujiIcons.ChevronRight, null, tint = FujiColors.TextMuted, modifier = Modifier.size(16.dp))
-                    }
-                }
-
-                if (recent.thumbs.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        repeat(4) { idx ->
-                            val bmp = recent.thumbs.getOrNull(idx)
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(0.6.dp, FujiColors.Border, RoundedCornerShape(10.dp)),
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
-                            }
-                        }
-                    }
                 }
             }
         }
 
-        // Three precision utility tiles: Gallery / Pro Shutter / Trash
+        // 2. Primary Connect / Sync CTA (hides smoothly when Wi-Fi jump deck is live)
+        AnimatedVisibility(
+            visible = !wifiJoined,
+            enter = expandVertically(FujiMotion.spatialDefault()) + fadeIn(FujiMotion.effectsDefault()),
+            exit = shrinkVertically(FujiMotion.spatialFast()) + fadeOut(FujiMotion.effectsFast()),
+        ) {
+            val directWifi = !bleReady && wifiReachable && !busy
+            val primaryLabel = when {
+                busy -> stringResource(R.string.status_connecting)
+                directWifi -> stringResource(R.string.camera_wifi_connect)
+                else -> stringResource(R.string.dock_sync)
+            }
+            FujiActionButton(
+                text = primaryLabel,
+                icon = FujiIcons.Wifi,
+                enabled = !busy,
+                height = 56.dp,
+                cornerRadius = 18.dp,
+                tilt = tilt,
+                time = shaderTime,
+                onClick = { if (directWifi) onConnectWifiDirectly() else onPrimaryWifiAction() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 18.dp),
+            )
+        }
+
+        // 3. Three Precision Secondary Tiles: Gallery / Status / Trash (exact Lumix 3-tile grid)
+        val galleryLabel = if (recent.count > 0) {
+            "${stringResource(R.string.hub_tile_gallery)} · ${recent.count}"
+        } else {
+            stringResource(R.string.hub_tile_gallery)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .padding(top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             HubTileButton(
-                label = stringResource(R.string.hub_tile_gallery),
+                label = galleryLabel,
                 icon = FujiIcons.Gallery,
                 onClick = { onOpenGallery(false) },
+                onLongClick = { onOpenGallery(true) },
                 modifier = Modifier.weight(1f),
             )
             HubTileButton(
-                label = stringResource(R.string.hub_tile_pro),
-                icon = FujiIcons.Timer,
-                onClick = onOpenShutterTab,
+                label = stringResource(R.string.hub_tile_status),
+                icon = FujiIcons.Gps,
+                onClick = onOpenTelemetry,
                 modifier = Modifier.weight(1f),
             )
             HubTileButton(
@@ -532,7 +451,7 @@ fun FujiHubScreen(
             )
         }
 
-        // Single clean toggle card: Background Auto-Link
+        // 4. Single Clean Toggle Card: Background Auto-Link (exact Lumix single-toggle rhythm)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -548,30 +467,7 @@ fun FujiHubScreen(
             )
         }
 
-        // Optional compact XApp shortcut (only shown if FUJIFILM XApp is installed)
-        if (xappInstalled) {
-            TactileSurface(
-                onClick = onOpenXApp,
-                cornerRadius = 16.dp,
-                backgroundColor = FujiColors.Surface,
-                borderColor = FujiColors.Border,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp)
-                    .height(46.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(FujiIcons.External, null, tint = FujiColors.TextSecondary, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.shutter_open_xapp),
-                        color = FujiColors.TextSecondary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
+        Spacer(Modifier.weight(1f))
     }
 }
 
@@ -581,26 +477,30 @@ private fun HubTileButton(
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     TactileSurface(
         onClick = onClick,
+        onLongClick = onLongClick,
         cornerRadius = 18.dp,
         backgroundColor = FujiColors.Surface,
         borderColor = FujiColors.Border,
-        modifier = modifier.height(70.dp),
+        modifier = modifier.height(72.dp),
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 6.dp),
         ) {
             Icon(icon, contentDescription = label, tint = FujiColors.TextPrimary, modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(6.dp))
             Text(
                 text = label,
                 color = FujiColors.TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

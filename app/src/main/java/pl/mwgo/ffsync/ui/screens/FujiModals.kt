@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,9 +73,10 @@ import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private const val SWITCHER_PER_PAGE = 3
+
 /**
- * Multi-camera quick switcher modal: lists every paired Fujifilm body with its
- * matched silhouette, sensor spec plate, Wi-Fi cache badge, and live status.
+ * Multi-camera quick switcher modal (zero vertical scroll — inline pagination for >3 bodies).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,8 +91,12 @@ fun CameraSwitcherModal(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val prefs = remember(context) { Prefs(context) }
     var autoSwitch by remember(stateTick) { mutableStateOf(prefs.autoSwitchCamera) }
+    var page by remember { mutableIntStateOf(0) }
 
     val entries = remember(stateTick) { buildSwitcherEntries(context, prefs) }
+    val totalPages = ((entries.size + SWITCHER_PER_PAGE - 1) / SWITCHER_PER_PAGE).coerceAtLeast(1)
+    val safePage = page.coerceIn(0, totalPages - 1)
+    val visibleEntries = entries.drop(safePage * SWITCHER_PER_PAGE).take(SWITCHER_PER_PAGE)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -128,16 +132,30 @@ fun CameraSwitcherModal(
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                TelemetryChip(
-                    text = stringResource(R.string.switcher_count, entries.size),
-                    color = FujiColors.BrassBright,
-                    accentBackground = FujiColors.BrassDim,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (totalPages > 1) {
+                        InlinePagerControl(
+                            page = safePage,
+                            totalPages = totalPages,
+                            onPrev = { page = (safePage - 1).coerceAtLeast(0) },
+                            onNext = { page = (safePage + 1).coerceAtMost(totalPages - 1) },
+                        )
+                    } else {
+                        TelemetryChip(
+                            text = stringResource(R.string.switcher_count, entries.size),
+                            color = FujiColors.BrassBright,
+                            accentBackground = FujiColors.BrassDim,
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(14.dp))
 
-            if (entries.isEmpty()) {
+            if (visibleEntries.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -155,12 +173,10 @@ fun CameraSwitcherModal(
                 }
             } else {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    entries.forEach { entry ->
+                    visibleEntries.forEach { entry ->
                         val profile = CameraModel.identify(entry.name)
                         val (badgeRes, badgeEmerald) = when {
                             entry.active && CameraPhotos.active -> R.string.switcher_badge_wifi to true
@@ -203,17 +219,17 @@ fun CameraSwitcherModal(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(13.dp))
                                         .background(FujiColors.Void)
-                                        .border(0.8.dp, FujiColors.Border, RoundedCornerShape(14.dp)),
+                                        .border(0.8.dp, FujiColors.Border, RoundedCornerShape(13.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Image(
                                         painter = painterResource(profile.heroRes),
                                         contentDescription = entry.name,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(56.dp),
+                                        modifier = Modifier.size(52.dp),
                                     )
                                 }
                                 Spacer(Modifier.width(12.dp))
@@ -336,7 +352,7 @@ private fun buildSwitcherEntries(context: Context, prefs: Prefs): List<MultiCame
 }
 
 /**
- * GPS & Clock Telemetry Modal (opened by tapping the hero hardware card).
+ * GPS & Clock Telemetry Modal (opened from Hub Status tile).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

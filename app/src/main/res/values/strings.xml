@@ -502,4 +502,12 @@
     <string name="action_close">Close</string>
     <string name="settings_cache_cap" translatable="false">CAP 256 MB</string>
     <string name="settings_all_devices">All BLE</string>
+    <string name="hub_tile_status">Status</string>
+    <string name="hub_tile_switch">Bodies</string>
+    <string name="settings_page_cameras">Cameras</string>
+    <string name="settings_page_transfer">Transfer</string>
+    <string name="settings_page_system">System</string>
+    <string name="shutter_predelay_chip">Delay %1$s</string>
+    <string name="shutter_frame_exp_chip">Frame %1$s</string>
+    <string name="shutter_nd_chip" translatable="false">ND</string>
 </resources>
