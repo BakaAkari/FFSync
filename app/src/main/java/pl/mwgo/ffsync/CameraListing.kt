@@ -23,6 +23,8 @@ internal object CameraListing {
     const val SECONDARY_INITIAL_BATCH = 4
     /** Older unread pictures queried per background backfill chunk (below PREVIEW and IMPORT). */
     const val BACKFILL_CHUNK = 12
+    /** Longest edge (px) at which a GetThumb (0x100A) JPEG already matches GetPartialObject's 640x480 preview. */
+    const val FULL_PREVIEW_THUMB_MIN_SIDE = 640
 
     /** The first, middle and last of the pictures known before that the camera still lists. */
     fun probes(handles: List<Int>, known: Map<Int, FujiPtp.ObjectInfo>): List<Int> {
@@ -80,6 +82,27 @@ internal object CameraListing {
      */
     fun shouldEagerlyReadSlot(handleCount: Int, hasPeerSlots: Boolean): Boolean =
         hasPeerSlots && handleCount in 1..SECONDARY_INITIAL_BATCH
+
+    /**
+     * Defers enumerating peer SD card slots to background backfill when the
+     * camera's active slot already has enough photos to fill the first gallery
+     * screen (and not running a full-card import). Eliminates ~2 s of
+     * synchronous dual-slot index rebuild before the grid opens while still
+     * immediately discovering peer cards when the active slot has few photos.
+     */
+    fun shouldDeferPeerSlots(
+        initialSlotCount: Int,
+        hasPeerSlots: Boolean,
+        downloading: Boolean,
+    ): Boolean = !downloading && hasPeerSlots && initialSlotCount >= INITIAL_LIST_BATCH
+
+    /**
+     * True when a 0x100A GetThumb for a non-RAW object already matches the
+     * camera's 640x480 JPEG/video preview resolution, so saving it directly to
+     * full previews lets full-screen taps open in 0 ms without a 1.8 s 0x101B read.
+     */
+    fun isFullQualityThumb(isRaw: Boolean, width: Int, height: Int): Boolean =
+        !isRaw && maxOf(width, height) >= FULL_PREVIEW_THUMB_MIN_SIDE
 
     /**
      * Fujifilm firmware requires GetObjectInfo (0x1008) on the exact target

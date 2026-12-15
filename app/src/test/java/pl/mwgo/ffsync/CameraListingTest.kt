@@ -147,6 +147,29 @@ class CameraListingTest {
     }
 
     @Test
+    fun shouldDeferPeerSlotsOnlyWhenInitialSlotFillsFirstScreenAndNotDownloading() {
+        // Active slot2 already has 1,000 photos -> defer peer slot1 to background backfill (~2s faster grid open).
+        assertTrue(CameraListing.shouldDeferPeerSlots(1000, hasPeerSlots = true, downloading = false))
+        assertTrue(CameraListing.shouldDeferPeerSlots(CameraListing.INITIAL_LIST_BATCH, hasPeerSlots = true, downloading = false))
+        // Active slot1 has only 1 photo -> MUST enumerate peer slot2 synchronously so grid doesn't show 1 photo.
+        assertFalse(CameraListing.shouldDeferPeerSlots(1, hasPeerSlots = true, downloading = false))
+        assertFalse(CameraListing.shouldDeferPeerSlots(0, hasPeerSlots = true, downloading = false))
+        // Full-card download or single-slot body -> never defer.
+        assertFalse(CameraListing.shouldDeferPeerSlots(1000, hasPeerSlots = true, downloading = true))
+        assertFalse(CameraListing.shouldDeferPeerSlots(1000, hasPeerSlots = false, downloading = false))
+    }
+
+    @Test
+    fun isFullQualityThumbPromotes640pxNonRawThumbsAndExcludesRawsAndSmallThumbs() {
+        assertTrue(CameraListing.isFullQualityThumb(isRaw = false, width = 640, height = 480))
+        assertTrue(CameraListing.isFullQualityThumb(isRaw = false, width = 480, height = 640))
+        assertFalse(CameraListing.isFullQualityThumb(isRaw = false, width = 160, height = 120))
+        assertFalse(CameraListing.isFullQualityThumb(isRaw = false, width = 0, height = 0))
+        // RAW full-screen previews need the multi-megapixel embedded RAF JPEG via 0x101B.
+        assertFalse(CameraListing.isFullQualityThumb(isRaw = true, width = 640, height = 480))
+    }
+
+    @Test
     fun needsObjectInfoBeforeThumbRequiresExactSlotAndHandleMatch() {
         val target = CameraListing.SlotHandle(slot = 2, handle = 0x3E9)
         assertTrue(CameraListing.needsObjectInfoBeforeThumb(null, target))
