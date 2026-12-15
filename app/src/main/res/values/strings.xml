@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">FujiLink</string>
+    <string name="app_name" translatable="false">Fuji Link</string>
 
     <string name="section_permissions">Permissions</string>
     <string name="permission_notifications">Notifications</string>
@@ -35,7 +35,7 @@
     <string name="camera_state_unchosen">Choose the camera below</string>
     <string name="camera_state_no_bluetooth">This phone has no Bluetooth</string>
     <string name="permission_bluetooth_connect">Nearby devices</string>
-    <string name="permission_bluetooth_connect_explanation">Lets FujiLink list the devices paired with this phone and notice the camera when it is switched on, then connect to it. It is never used for location.</string>
+    <string name="permission_bluetooth_connect_explanation">Lets Fuji Link list the devices paired with this phone and notice the camera when it is switched on, then connect to it. It is never used for location.</string>
     <string name="camera_default_name">Fujifilm camera</string>
     <string name="section_camera_geo">Location and time</string>
     <string name="camera_geo_switch">Send location and time to the camera</string>
@@ -51,7 +51,7 @@
     <string name="permission_companion_failed">The camera was not found. Switch it on and try again.</string>
     <string name="permission_location">Location, all the time</string>
     <string name="permission_location_partial">Only while in use, choose "Allow all the time"</string>
-    <string name="permission_location_explanation">The camera is mostly on with this phone in a pocket, so the location has to be readable with no screen of FujiLink open.</string>
+    <string name="permission_location_explanation">The camera is mostly on with this phone in a pocket, so the location has to be readable with no screen of Fuji Link open.</string>
     <string name="camera_sync_connecting">Connecting to the camera…</string>
     <string name="camera_link_ready">Connected</string>
     <string name="camera_wifi_connect">Connect to the camera\'s Wi-Fi</string>
@@ -121,8 +121,8 @@
     <string name="camera_sync_waiting">Connected, sending location and time…</string>
     <string name="camera_sync_done">Location and time sent at %1$s</string>
     <string name="camera_sync_time_only">Time sent at %1$s, no accurate location</string>
-    <string name="camera_sync_location_denied">Time sent at %1$s. No location: FujiLink may not use it, the camera keeps the last one</string>
-    <string name="camera_sync_location_not_always">Time sent at %1$s. No location: allow FujiLink location all the time, the camera keeps the last one</string>
+    <string name="camera_sync_location_denied">Time sent at %1$s. No location: Fuji Link may not use it, the camera keeps the last one</string>
+    <string name="camera_sync_location_not_always">Time sent at %1$s. No location: allow Fuji Link location all the time, the camera keeps the last one</string>
     <string name="camera_sync_location_off">Time sent at %1$s. No location: location is off in the phone, the camera keeps the last one</string>
     <string name="camera_notification_title">%1$s is on</string>
     <string name="camera_notification_text">The camera is switched on and in Bluetooth range</string>
@@ -246,7 +246,7 @@
     <string name="share_failed">Couldn\'t prepare the photos to share</string>
 
     <!-- v0.3: the empty gallery dashboard and the shutter control hub. -->
-    <string name="app_version" translatable="false">FujiLink %1$s</string>
+    <string name="app_version" translatable="false">Fuji Link %1$s</string>
     <plurals name="photos_count">
         <item quantity="one">%d photo</item>
         <item quantity="other">%d photos</item>
@@ -405,7 +405,7 @@
     <string name="telemetry_wake">Wake Bluetooth and reconnect</string>
     <string name="telemetry_waking">Reconnecting…</string>
     <string name="telemetry_pair">Pair a camera</string>
-    <string name="telemetry_blocked_denied">Location not allowed for FujiLink</string>
+    <string name="telemetry_blocked_denied">Location not allowed for Fuji Link</string>
     <string name="telemetry_blocked_not_always">Allow location \"all the time\" for the camera</string>
     <string name="telemetry_blocked_off">Location is off in the phone</string>
 </resources>

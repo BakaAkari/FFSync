@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Told apart from the release installed beside it. -->
-    <string name="app_name" translatable="false">FujiLink Debug</string>
+    <string name="app_name" translatable="false">Fuji Link Debug</string>
 </resources>
