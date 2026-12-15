@@ -55,6 +55,16 @@ class CameraLinkService : Service() {
     private val tick = Runnable { sync() }
     /** Coming back after the link dropped, see [lost]; cancelled by [wakeNow]. */
     private val reconnectLink = Runnable { if (gatt == null) connect() }
+    /**
+     * Some stacks take some 30 s to fail a connection to a camera that is off;
+     * the "Connecting" notification should not hang on that long.
+     */
+    private val connectTimeout = Runnable {
+        if (!connected && gatt != null) {
+            Log.w(Prefs.TAG, "Camera did not connect within ${CONNECT_TIMEOUT_MS / 1000} s")
+            lost(-1)
+        }
+    }
     private var inForeground = false
     /** A sync asked for by hand still waiting for its location fix. */
     private var syncingNow = false
@@ -238,12 +248,17 @@ class CameraLinkService : Service() {
         attempts++
         GeoLog.add(this, "Connecting to ${prefs.cameraName} for location and time, attempt $attempts")
         gatt = device.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE)
+        main.removeCallbacks(connectTimeout)
+        main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS)
     }
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             main.post {
+                // A link given up on by connectTimeout may still report late.
+                if (gatt !== this@CameraLinkService.gatt) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    main.removeCallbacks(connectTimeout)
                     connected = true
                     attempts = 0
                     gatt.requestMtu(MTU)
@@ -307,6 +322,8 @@ class CameraLinkService : Service() {
         prefs.cameraLastSeen = System.currentTimeMillis()
         introduce()
         CameraPhotos.forgetFailure()
+        // Found: the foreground search has nothing left to do.
+        CameraAutoConnect.stop()
         onChange?.invoke()
         if (!prefs.cameraGeoEnabled) {
             Diagnostics.note("Connected to ${prefs.cameraName} for the shutter only")
@@ -634,6 +651,7 @@ class CameraLinkService : Service() {
     private fun lost(status: Int) {
         if (connected) GeoLog.add(this, "Lost ${prefs.cameraName}, status $status")
         val wasConnected = connected
+        main.removeCallbacks(connectTimeout)
         connected = false
         // The camera is gone: a held bulb cannot be let go from here any more.
         if (sequence.running) sequence.stop(ShutterSequence.FinishReason.DISCONNECTED)
@@ -803,6 +821,7 @@ class CameraLinkService : Service() {
         private const val MTU = 247
         private const val MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 5_000L
+        private const val CONNECT_TIMEOUT_MS = 10_000L
         private const val OPERATION_TIMEOUT_MS = 5_000L
         private const val LOCATE_TIMEOUT_MS = 30_000L
         /** Of [LOCATE_TIMEOUT_MS], what GPS has before the fused or network provider is asked. */

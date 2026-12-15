@@ -17,4 +17,10 @@ class FujifilmNamesTest {
         listOf(null, "", "Ford Focus", "Beoplay EX (Marcin)", "Xbox Wireless Controller", "EDIFIER STAX SPIRIT S5")
             .forEach { assertFalse(it.toString(), FujifilmNames.looksLikeCamera(it)) }
     }
+
+    @Test
+    fun `bodies naming the maker first are recognised`() {
+        listOf("FUJIFILM GFX100S II", "FUJIFILM X-T5", "fujifilm x100vi", "FinePix X100")
+            .forEach { assertTrue(it, FujifilmNames.looksLikeCamera(it)) }
+    }
 }

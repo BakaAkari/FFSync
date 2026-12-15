@@ -15,6 +15,7 @@ enum class CameraStatus(@param:StringRes val label: Int, @param:ColorRes val col
     BLUETOOTH(R.string.status_bluetooth, R.color.status_ready),
     CONNECTING(R.string.status_connecting, R.color.status_busy),
     FAILED(R.string.status_failed, R.color.status_error),
+    SEARCHING(R.string.status_searching, R.color.status_busy),
     STANDBY(R.string.status_standby, R.color.status_offline);
 
     /** Bluetooth or Wi-Fi up: the camera answers. */
@@ -33,6 +34,7 @@ enum class CameraStatus(@param:StringRes val label: Int, @param:ColorRes val col
             bluetooth: Boolean,
             failed: Boolean,
             cameraOn: Boolean,
+            searching: Boolean = false,
         ): CameraStatus = when {
             !chosen -> UNCHOSEN
             !enabled -> OFF
@@ -41,6 +43,7 @@ enum class CameraStatus(@param:StringRes val label: Int, @param:ColorRes val col
             bluetooth -> BLUETOOTH
             failed -> FAILED
             cameraOn -> CONNECTING
+            searching -> SEARCHING
             else -> STANDBY
         }
 
@@ -54,6 +57,8 @@ enum class CameraStatus(@param:StringRes val label: Int, @param:ColorRes val col
                 bluetooth = CameraLinkService.instance?.ready == true,
                 failed = state is CameraPhotos.State.Failed,
                 cameraOn = FujifilmCamera.isOn(context),
+                searching = CameraAutoConnect.searching ||
+                    (CameraLinkService.running && CameraLinkService.instance?.ready != true),
             )
         }
     }

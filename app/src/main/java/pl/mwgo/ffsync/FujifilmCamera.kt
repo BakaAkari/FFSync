@@ -19,8 +19,9 @@ import androidx.core.app.NotificationCompat
 
 /** Which paired devices are Fujifilm cameras, by the names the cameras give themselves. */
 object FujifilmNames {
-    // X-E5, X-T50, X-S20, X-H2S, X-Pro3, X-M5, X100VI, GFX100S II, ...
-    private val pattern = Regex("^(X-[A-Z]|X\\d|GFX)", RegexOption.IGNORE_CASE)
+    // X-E5, X-T50, X-S20, X-H2S, X-Pro3, X-M5, X100VI, GFX100S II, ...; while pairing
+    // some bodies give the maker first, "FUJIFILM GFX100S II", and older ones "FinePix".
+    private val pattern = Regex("^(X-[A-Z]|X\\d|GFX|FUJIFILM|FINEPIX)", RegexOption.IGNORE_CASE)
 
     fun looksLikeCamera(name: String?): Boolean = name != null && pattern.containsMatchIn(name.trim())
 }
@@ -113,7 +114,23 @@ object FujifilmCamera {
         }
     }
 
-
+    /**
+     * With no camera chosen yet and exactly one Fujifilm camera among the paired
+     * devices, that one is chosen and watched, so the first start connects
+     * without a trip to the settings. Choosing it is the user's intent to talk
+     * to it, so communication is switched on with it.
+     */
+    fun autoSelectSinglePaired(context: Context): Boolean {
+        val prefs = Prefs(context)
+        if (prefs.cameraAddress.isNotEmpty() || !Permissions.hasBluetoothConnect(context)) return false
+        val camera = pairedDevices(context).singleOrNull { FujifilmNames.looksLikeCamera(name(it)) } ?: return false
+        prefs.cameraAddress = camera.address
+        prefs.cameraName = name(camera).orEmpty()
+        prefs.cameraEnabled = true
+        Log.i(Prefs.TAG, "Chose the only paired camera ${prefs.cameraName} ${prefs.cameraAddress}")
+        watch(context)
+        return true
+    }
 
     /**
      * Starts the background scan for the chosen camera, or stops it when the
@@ -128,7 +145,8 @@ object FujifilmCamera {
         if (scanner != null && Permissions.hasBluetoothScan(context)) {
             runCatching { scanner.stopScan(intent) }
         }
-        prefs.cameraNearby = false
+        // A live link says the camera is on whatever the scan has yet to report.
+        if (!isConnected(context) && CameraLinkService.instance?.ready != true) prefs.cameraNearby = false
         if (isWatched(context) && scanner != null && Permissions.hasBluetoothScan(context)) {
             val filter = ScanFilter.Builder().setDeviceAddress(prefs.cameraAddress.uppercase()).build()
             val settings = ScanSettings.Builder()

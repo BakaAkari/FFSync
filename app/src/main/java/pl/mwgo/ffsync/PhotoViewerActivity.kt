@@ -258,6 +258,8 @@ class PhotoViewerActivity : ScreenActivity() {
         CameraPhotos.onChange = { refresh() }
         CameraPhotos.onProgress = { showTransfer() }
         CameraLinkService.onChange = { updateCameraLink() }
+        CameraAutoConnect.onStateChange = { updateCameraLink() }
+        CameraAutoConnect.startIfNeeded(this)
         main.post(linkCheck)
         CameraPhotos.held = true
         refresh()
@@ -273,6 +275,8 @@ class PhotoViewerActivity : ScreenActivity() {
         CameraPhotos.onChange = null
         CameraPhotos.onProgress = null
         CameraLinkService.onChange = null
+        CameraAutoConnect.onStateChange = null
+        CameraAutoConnect.stop()
         main.removeCallbacks(linkCheck)
         CameraPhotos.held = false
         // Leaving is not undoing.

@@ -15,7 +15,8 @@ class CameraStatusTest {
         bluetooth: Boolean = false,
         failed: Boolean = false,
         cameraOn: Boolean = false,
-    ) = CameraStatus.of(chosen, enabled, wifi, joining, bluetooth, failed, cameraOn)
+        searching: Boolean = false,
+    ) = CameraStatus.of(chosen, enabled, wifi, joining, bluetooth, failed, cameraOn, searching)
 
     @Test
     fun noCameraChosenComesFirst() {
@@ -55,5 +56,40 @@ class CameraStatusTest {
         assertTrue(CameraStatus.BLUETOOTH.linked)
         CameraStatus.entries.filter { it != CameraStatus.WIFI && it != CameraStatus.BLUETOOTH }
             .forEach { assertFalse(it.name, it.linked) }
+    }
+
+    @Test
+    fun searchingShowsWhenNothingElseIsKnown() {
+        assertEquals(CameraStatus.SEARCHING, status(searching = true))
+    }
+
+    @Test
+    fun searchingRanksBelowEveryLiveState() {
+        assertEquals(CameraStatus.WIFI, status(wifi = true, searching = true))
+        assertEquals(CameraStatus.CONNECTING, status(joining = true, searching = true))
+        assertEquals(CameraStatus.BLUETOOTH, status(bluetooth = true, searching = true))
+        assertEquals(CameraStatus.FAILED, status(failed = true, searching = true))
+        assertEquals(CameraStatus.CONNECTING, status(cameraOn = true, searching = true))
+    }
+
+    @Test
+    fun searchingIsHiddenWhenOffOrUnchosen() {
+        assertEquals(CameraStatus.OFF, status(enabled = false, searching = true))
+        assertEquals(CameraStatus.UNCHOSEN, status(chosen = false, searching = true))
+    }
+
+    @Test
+    fun searchingDefaultsToOffForOlderCallers() {
+        assertEquals(
+            CameraStatus.STANDBY,
+            CameraStatus.of(chosen = true, enabled = true, wifi = false, joining = false, bluetooth = false, failed = false, cameraOn = false),
+        )
+    }
+
+    @Test
+    fun searchingIsBusyAndNotLinked() {
+        assertEquals(R.color.status_busy, CameraStatus.SEARCHING.color)
+        assertEquals(R.string.status_searching, CameraStatus.SEARCHING.label)
+        assertFalse(CameraStatus.SEARCHING.linked)
     }
 }

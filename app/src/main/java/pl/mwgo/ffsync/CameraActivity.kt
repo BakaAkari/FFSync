@@ -1,7 +1,12 @@
 package pl.mwgo.ffsync
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,13 +15,20 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.View
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.google.android.material.radiobutton.MaterialRadioButton
 import pl.mwgo.ffsync.databinding.ActivityCameraBinding
+import pl.mwgo.ffsync.databinding.ItemNearbyCameraBinding
 
-/** The Fujifilm camera to watch, whether to watch it, and the two grants it takes. */
+/**
+ * The Fujifilm camera to watch, whether to watch it, and the two grants it takes.
+ * A camera not yet paired with the phone is found by a short scan while the
+ * screen is open, and paired from here.
+ */
 class CameraActivity : ScreenActivity() {
 
     private lateinit var binding: ActivityCameraBinding
@@ -106,6 +118,10 @@ class CameraActivity : ScreenActivity() {
         binding.galleryFirstSwitch.setOnCheckedChangeListener { _, checked -> prefs.openGalleryFirst = checked }
         binding.cameraDeleteSwitch.isChecked = prefs.cameraDeleteAllowed
         binding.cameraDeleteSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraDeleteAllowed = checked }
+        binding.nearbyScanButton.setOnClickListener {
+            if (nearbyScan != null) stopNearbyScan() else startNearbyScan()
+        }
+        binding.showAllNearbySwitch.setOnCheckedChangeListener { _, _ -> showNearby() }
         binding.diagnosticsHeader.setOnClickListener { openDiagnostics(!diagnosticsOpen) }
         binding.diagnosticsCopy.setOnClickListener { copyDiagnostics() }
         binding.versionText.text = getString(R.string.app_version, BuildConfig.VERSION_NAME)
@@ -128,15 +144,211 @@ class CameraActivity : ScreenActivity() {
             },
             ContextCompat.RECEIVER_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this,
+            bondReceiver,
+            IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         refresh()
+        // The system's pairing dialog may have covered this screen while the bond settled.
+        checkBonding()
+        if (bondingAddress == null) startNearbyScan() else showNearby()
         if (diagnosticsOpen) binding.root.post(diagnosticsTick)
     }
 
     override fun onPause() {
         super.onPause()
         unregisterReceiver(linkReceiver)
+        unregisterReceiver(bondReceiver)
+        stopNearbyScan()
+        // A camera just chosen here is looked for again by the screen this one returns to.
+        CameraAutoConnect.stop()
         binding.root.removeCallbacks(diagnosticsTick)
+        binding.root.removeCallbacks(connectChosen)
     }
+
+    // region Nearby unpaired cameras
+
+    private var nearby = emptyList<NearbyDiscovery.DiscoveredDevice>()
+    private var bondedAddresses = emptySet<String>()
+    private var nearbyScan: ScanCallback? = null
+    /** The device a pairing was asked of, until it settles either way. */
+    private var bondingAddress: String? = null
+    private var bondingName: String? = null
+    private val nearbyTimeout = Runnable { stopNearbyScan() }
+    private var redrawPending = false
+    private val redrawNearby = Runnable {
+        redrawPending = false
+        showNearby()
+    }
+
+    private fun adapter() = getSystemService(BluetoothManager::class.java)?.adapter
+
+    /**
+     * Every device in range, unfiltered: a camera may give its name only in the
+     * scan response, and the switch below shows the others without a new scan.
+     */
+    @SuppressLint("MissingPermission")
+    private fun startNearbyScan() {
+        if (nearbyScan != null || bondingAddress != null) return
+        val scanner = adapter()?.takeIf { it.isEnabled }?.bluetoothLeScanner
+        if (!hasBluetooth() || scanner == null) {
+            showNearby()
+            return
+        }
+        bondedAddresses = FujifilmCamera.pairedDevices(this).map { it.address }.toSet()
+        nearby = emptyList()
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                runOnUiThread { seen(this, result) }
+            }
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                runOnUiThread { results.forEach { seen(this, it) } }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                Log.w(Prefs.TAG, "Nearby scan failed with $errorCode")
+                runOnUiThread { if (nearbyScan === this) stopNearbyScan() }
+            }
+        }
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .build()
+        val started = runCatching { scanner.startScan(null, settings, callback) }
+        if (started.isFailure) {
+            Log.w(Prefs.TAG, "Nearby scan did not start", started.exceptionOrNull())
+            showNearby()
+            return
+        }
+        nearbyScan = callback
+        binding.root.removeCallbacks(nearbyTimeout)
+        binding.root.postDelayed(nearbyTimeout, NEARBY_SCAN_MS)
+        showNearby()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopNearbyScan() {
+        binding.root.removeCallbacks(nearbyTimeout)
+        val callback = nearbyScan ?: return
+        nearbyScan = null
+        runCatching { if (hasBluetooth()) adapter()?.bluetoothLeScanner?.stopScan(callback) }
+        showNearby()
+    }
+
+    /** Only the scan still running counts: a late result from a stopped one is dropped. */
+    private fun seen(callback: ScanCallback, result: ScanResult) {
+        if (nearbyScan !== callback) return
+        val name = result.scanRecord?.deviceName?.takeIf { it.isNotBlank() } ?: FujifilmCamera.name(result.device)
+        val device = NearbyDiscovery.DiscoveredDevice(result.device.address, name, result.rssi, System.currentTimeMillis())
+        nearby = NearbyDiscovery.merge(nearby, device, bondedAddresses)
+        // Low latency reports many times a second: the list is redrawn at most twice.
+        if (!redrawPending) {
+            redrawPending = true
+            binding.root.postDelayed(redrawNearby, NEARBY_REDRAW_MS)
+        }
+    }
+
+    private fun showNearby() {
+        val scanning = nearbyScan != null
+        binding.nearbySpinner.visibility = if (scanning) View.VISIBLE else View.GONE
+        binding.nearbyScanButton.setText(if (scanning) R.string.nearby_stop else R.string.nearby_scan)
+        binding.nearbyScanButton.isEnabled = bondingAddress == null
+        val showAll = binding.showAllNearbySwitch.isChecked
+        val visible = NearbyDiscovery.visible(nearby, showAll)
+        binding.nearbyList.removeAllViews()
+        visible.forEach { device ->
+            val row = ItemNearbyCameraBinding.inflate(layoutInflater, binding.nearbyList, false)
+            row.nearbyName.text = device.name?.takeIf { it.isNotBlank() } ?: device.address
+            row.nearbyBadge.visibility = if (device.isCamera) View.VISIBLE else View.GONE
+            row.nearbyDetail.text = getString(R.string.nearby_detail, device.address, NearbyDiscovery.formatRssi(device.rssi))
+            val pairing = device.address.equals(bondingAddress, ignoreCase = true)
+            row.nearbyPair.setText(if (pairing) R.string.nearby_pairing else R.string.nearby_pair)
+            row.nearbyPair.isEnabled = bondingAddress == null
+            row.nearbyPair.setOnClickListener { pairNearby(device) }
+            binding.nearbyList.addView(row.root)
+        }
+        val adapterOn = adapter()?.isEnabled == true
+        binding.nearbyEmpty.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+        binding.nearbyEmpty.setText(
+            when {
+                !adapterOn || !hasBluetooth() -> R.string.nearby_bluetooth_off
+                scanning -> R.string.nearby_scanning
+                showAll -> R.string.nearby_none_any
+                else -> R.string.nearby_none
+            }
+        )
+    }
+
+    /** Scanning stops first: many Bluetooth chips fail a bond made while they scan. */
+    @SuppressLint("MissingPermission")
+    private fun pairNearby(found: NearbyDiscovery.DiscoveredDevice) {
+        if (bondingAddress != null || !Permissions.hasBluetoothConnect(this)) return
+        stopNearbyScan()
+        val device = adapter()?.runCatching { getRemoteDevice(found.address) }?.getOrNull()
+        bondingAddress = found.address
+        bondingName = found.name
+        val started = device != null && runCatching { device.createBond() }.getOrDefault(false)
+        if (!started) {
+            bondingAddress = null
+            bondingName = null
+            Toast.makeText(this, R.string.nearby_pair_refused, Toast.LENGTH_LONG).show()
+        }
+        showNearby()
+    }
+
+    private val bondReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val device = intent.bluetoothDevice() ?: return
+            if (!device.address.equals(bondingAddress, ignoreCase = true)) return
+            val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
+            val previous = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.ERROR)
+            when {
+                state == BluetoothDevice.BOND_BONDED -> paired(device)
+                state == BluetoothDevice.BOND_NONE && previous == BluetoothDevice.BOND_BONDING -> pairingFailed()
+            }
+        }
+    }
+
+    /** The broadcasts missed while paused, read from the device itself. */
+    @SuppressLint("MissingPermission")
+    private fun checkBonding() {
+        val address = bondingAddress ?: return
+        if (!Permissions.hasBluetoothConnect(this)) return
+        val device = adapter()?.runCatching { getRemoteDevice(address) }?.getOrNull() ?: return
+        when (runCatching { device.bondState }.getOrDefault(BluetoothDevice.BOND_BONDING)) {
+            BluetoothDevice.BOND_BONDED -> paired(device)
+            BluetoothDevice.BOND_NONE -> pairingFailed()
+        }
+    }
+
+    private fun paired(device: BluetoothDevice) {
+        val name = FujifilmCamera.name(device)?.takeIf { it.isNotBlank() } ?: bondingName?.takeIf { it.isNotBlank() } ?: device.address
+        bondingAddress = null
+        bondingName = null
+        nearby = nearby.filterNot { it.address.equals(device.address, ignoreCase = true) }
+        FujifilmCamera.hide(this)
+        prefs.cameraAddress = device.address
+        prefs.cameraName = name
+        prefs.cameraEnabled = true
+        binding.cameraSwitch.isChecked = true
+        FujifilmCamera.watch(this)
+        CameraLinkService.start(this)
+        Toast.makeText(this, getString(R.string.nearby_paired, name), Toast.LENGTH_LONG).show()
+        refresh()
+        showNearby()
+    }
+
+    private fun pairingFailed() {
+        bondingAddress = null
+        bondingName = null
+        Toast.makeText(this, R.string.nearby_pair_failed, Toast.LENGTH_LONG).show()
+        showNearby()
+    }
+
+    // endregion
 
     // region Diagnostics
 
@@ -217,11 +429,13 @@ class CameraActivity : ScreenActivity() {
     }
 
     private fun fillCameras() {
-        val devices = FujifilmCamera.pairedDevices(this)
         // With a single camera among the paired devices there is nothing to choose.
-        if (prefs.cameraAddress.isEmpty()) {
-            devices.singleOrNull { FujifilmNames.looksLikeCamera(FujifilmCamera.name(it)) }?.let { choose(it) }
+        if (FujifilmCamera.autoSelectSinglePaired(this)) {
+            binding.cameraSwitch.isChecked = true
+            connectChosen.run()
         }
+        val devices = FujifilmCamera.pairedDevices(this)
+        bondedAddresses = devices.map { it.address }.toSet()
         binding.cameraList.setOnCheckedChangeListener(null)
         binding.cameraList.removeAllViews()
         devices.forEach { device ->
@@ -248,7 +462,22 @@ class CameraActivity : ScreenActivity() {
         prefs.cameraAddress = device.address
         prefs.cameraName = FujifilmCamera.name(device).orEmpty()
         FujifilmCamera.watch(this)
+        // A link still held by the camera chosen before goes first.
+        if (CameraLinkService.running) {
+            CameraLinkService.stop(this)
+            binding.root.postDelayed(connectChosen, LINK_RESTART_MS)
+        } else {
+            connectChosen.run()
+        }
         updateState()
+    }
+
+    /** The chosen camera reached for at once, rather than when the background scan reports it. */
+    private val connectChosen = Runnable {
+        if (FujifilmCamera.isWatched(this)) {
+            CameraLinkService.start(this)
+            CameraAutoConnect.startIfNeeded(this)
+        }
     }
 
     private fun updateState() {
@@ -353,5 +582,8 @@ class CameraActivity : ScreenActivity() {
     private companion object {
         const val STATE_DIAGNOSTICS = "diagnostics"
         const val DIAGNOSTICS_TICK_MS = 1_000L
+        const val NEARBY_SCAN_MS = 15_000L
+        const val NEARBY_REDRAW_MS = 500L
+        const val LINK_RESTART_MS = 500L
     }
 }

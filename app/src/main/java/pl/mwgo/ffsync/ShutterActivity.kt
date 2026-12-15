@@ -56,6 +56,8 @@ class ShutterActivity : ScreenActivity() {
         binding = ActivityShutterBinding.inflate(layoutInflater)
         setContentView(binding.root)
         applyStudioInsets()
+        // A camera already paired in the system's settings is taken as it is, without the settings screen.
+        if (savedInstanceState == null) FujifilmCamera.autoSelectSinglePaired(this)
         val prefs = Prefs(this)
         binding.header.versionChip.text = getString(R.string.studio_version, BuildConfig.VERSION_NAME.substringBefore('-'))
 
@@ -155,12 +157,15 @@ class ShutterActivity : ScreenActivity() {
         CameraLinkService.onSequenceChange = { showSequence() }
         CameraPhotos.onChange = { update() }
         CameraPhotos.onProgress = { showTransfer() }
+        CameraAutoConnect.onStateChange = { update() }
         val prefs = Prefs(this)
         val name = prefs.cameraName.ifEmpty { getString(R.string.camera_default_name) }
         binding.header.cameraTitle.text = name
         binding.hero.heroSpecLabel.setText(if (name.contains("GFX", ignoreCase = true)) R.string.hero_spec_gfx else R.string.hero_spec_generic)
         showLinkSwitch(prefs.cameraEnabled)
         if (!CameraLinkService.running) FujifilmCamera.refresh(this)
+        // Opened with the camera on: found and connected now, not when the background scan gets to it.
+        CameraAutoConnect.startIfNeeded(this)
         ContextCompat.registerReceiver(
             this,
             wifiScanReceiver,
@@ -185,6 +190,8 @@ class ShutterActivity : ScreenActivity() {
         CameraLinkService.onSequenceChange = null
         CameraPhotos.onChange = null
         CameraPhotos.onProgress = null
+        CameraAutoConnect.onStateChange = null
+        CameraAutoConnect.stop()
     }
 
     override fun onDestroy() {
@@ -443,6 +450,8 @@ class ShutterActivity : ScreenActivity() {
             joined -> getString(R.string.status_wifi)
             ready -> getString(R.string.status_bluetooth)
             FujifilmCamera.isOn(this) -> getString(R.string.camera_sync_connecting)
+            CameraAutoConnect.searching -> getString(R.string.camera_state_searching)
+            CameraLinkService.running -> getString(R.string.camera_sync_connecting)
             else -> getString(R.string.camera_state_disconnected)
         }
         showPill(hero.chipGeo, R.string.chip_studio_geo, prefs.cameraGeoEnabled)
@@ -514,6 +523,7 @@ class ShutterActivity : ScreenActivity() {
             CameraPhotos.active -> getString(R.string.studio_detail_joined)
             CameraPhotos.state is CameraPhotos.State.Failed -> getString(R.string.studio_detail_retry)
             CameraLinkService.instance?.ready == true -> getString(R.string.studio_detail_ready)
+            CameraAutoConnect.searching -> getString(R.string.studio_detail_searching)
             else -> getString(R.string.studio_detail_listening)
         }
     }

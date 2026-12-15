@@ -13,6 +13,22 @@
     <string name="camera_explanation">A camera that is switched on announces itself over Bluetooth, which this phone notices in the background, with or without FUJIFILM XApp. A notification shows while the camera is on and goes away when it is switched off. Tapping it opens a remote shutter.</string>
     <string name="section_camera">Camera</string>
     <string name="camera_none_paired">No paired devices. Pair the camera with this phone in FUJIFILM XApp first.</string>
+    <string name="nearby_title">Nearby unpaired cameras</string>
+    <string name="nearby_hint">If the camera does not show up, open Network/USB setting → Bluetooth setting → Pairing registration on the camera</string>
+    <string name="nearby_scan">Scan</string>
+    <string name="nearby_stop">Stop</string>
+    <string name="nearby_scanning">Scanning for nearby Fujifilm cameras…</string>
+    <string name="nearby_none">No unpaired Fujifilm camera found</string>
+    <string name="nearby_none_any">No named Bluetooth device found nearby</string>
+    <string name="nearby_bluetooth_off">Turn on Bluetooth and grant Nearby devices to scan</string>
+    <string name="nearby_show_all">Show all nearby Bluetooth devices (incl. custom names)</string>
+    <string name="nearby_badge" translatable="false">FUJIFILM</string>
+    <string name="nearby_detail" translatable="false">%1$s · %2$s</string>
+    <string name="nearby_pair">Pair</string>
+    <string name="nearby_pairing">Pairing…</string>
+    <string name="nearby_paired">Paired and connecting %1$s</string>
+    <string name="nearby_pair_failed">Pairing did not finish. Make sure the camera shows its pairing registration screen</string>
+    <string name="nearby_pair_refused">Could not start pairing. Turn Bluetooth off and on, then try again</string>
     <string name="camera_state_connected">On, connected</string>
     <string name="camera_state_on">On</string>
     <string name="camera_state_disconnected">Off or out of range</string>
@@ -237,6 +253,9 @@
     <string name="status_connecting">Connecting</string>
     <string name="status_failed">Connection failed</string>
     <string name="status_standby">Standby / out of range</string>
+    <string name="status_searching">Searching</string>
+    <string name="camera_state_searching">Searching for camera…</string>
+    <string name="studio_detail_searching">Scanning nearby Bluetooth, connects automatically</string>
     <string name="photos_empty_hint">With the camera on, Bluetooth keeps its location in sync. Tap below to join the camera\'s Wi-Fi and bring the photos over.</string>
     <string name="photos_empty_hint_unchosen">Pair your Fujifilm camera to sync its location and bring its photos over.</string>
     <string name="chip_card_protected">Card read-only</string>
