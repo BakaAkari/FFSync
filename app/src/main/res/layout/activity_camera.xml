@@ -370,6 +370,22 @@
                 style="@style/SectionHeading"
                 android:text="@string/section_camera" />
 
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/autoSwitchCameraSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="56dp"
+                android:text="@string/camera_auto_switch"
+                android:textAppearance="?attr/textAppearanceBodyLarge" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="8dp"
+                android:text="@string/camera_auto_switch_explanation"
+                android:textAppearance="?attr/textAppearanceBodySmall"
+                android:textColor="?android:attr/textColorSecondary" />
+
             <RadioGroup
                 android:id="@+id/cameraList"
                 android:layout_width="match_parent"

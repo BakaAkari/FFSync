@@ -408,4 +408,22 @@
     <string name="telemetry_blocked_denied">Location not allowed for Fuji Link</string>
     <string name="telemetry_blocked_not_always">Allow location \"all the time\" for the camera</string>
     <string name="telemetry_blocked_off">Location is off in the phone</string>
+    <!-- Multi-camera quick switcher and auto-switch. -->
+    <string name="switcher_open">Switch camera</string>
+    <string name="switcher_title">Switch camera</string>
+    <string name="switcher_count">%1$d paired</string>
+    <string name="switcher_empty">No paired Fujifilm cameras yet. Pair a camera in Settings first.</string>
+    <string name="switcher_manage">Pair or manage cameras</string>
+    <string name="switcher_wifi_cached">Wi-Fi cached</string>
+    <string name="switcher_last_seen">Seen %1$s</string>
+    <string name="switcher_never_connected">Not connected yet</string>
+    <string name="switcher_badge_wifi">Wi-Fi</string>
+    <string name="switcher_badge_ble">BLE linked</string>
+    <string name="switcher_badge_active">Active</string>
+    <string name="switcher_badge_online">Powered on</string>
+    <string name="switcher_badge_offline">Offline</string>
+    <string name="switcher_switched">Switched to %1$s</string>
+    <string name="camera_auto_switch">Auto-switch on power-on</string>
+    <string name="camera_auto_switch_explanation">While the current camera is offline, automatically switch when another paired Fujifilm camera turns on.</string>
+    <string name="camera_list_item_cached">%1$s · Wi-Fi cached</string>
 </resources>

@@ -90,10 +90,11 @@ object GalleryAutoConnect {
 }
 
 /**
- * While a screen of the app is open, looks hard for the chosen camera and
- * connects the moment it is found. The background scan is cheap but slow, and
- * some phones deliver it late or never; this one runs only in the foreground,
- * for a few seconds, and stops as soon as the link is up.
+ * While a screen of the app is open, looks hard for the active camera (and, when
+ * auto-switch is enabled, other paired Fujifilm cameras) and connects the moment
+ * one is found. The background scan is cheap but slow, and some phones deliver
+ * it late or never; this one runs only in the foreground, for a few seconds, and
+ * stops as soon as the link is up.
  */
 @SuppressLint("MissingPermission")
 object CameraAutoConnect {
@@ -102,7 +103,7 @@ object CameraAutoConnect {
     var searching: Boolean = false
         private set
 
-    /** Called on the main thread when [searching] changes or the camera is found. */
+    /** Called on the main thread when [searching] changes or a camera is found. */
     var onStateChange: (() -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
@@ -137,8 +138,9 @@ object CameraAutoConnect {
         if (callback != null) return
         val scanner = adapter?.bluetoothLeScanner ?: return
         if (!Permissions.hasBluetoothScan(app)) return
-        val address = Prefs(app).cameraAddress.uppercase()
-        val filter = ScanFilter.Builder().setDeviceAddress(address).build()
+        val targets = FujifilmCamera.watchTargets(app)
+        if (targets.isEmpty()) return
+        val filters = targets.map { addr -> ScanFilter.Builder().setDeviceAddress(addr).build() }
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
@@ -157,7 +159,7 @@ object CameraAutoConnect {
                 main.post { if (callback === this) stop() }
             }
         }
-        val started = runCatching { scanner.startScan(listOf(filter), settings, scan) }
+        val started = runCatching { scanner.startScan(filters, settings, scan) }
         if (started.isFailure) {
             Log.w(Prefs.TAG, "Foreground camera scan did not start", started.exceptionOrNull())
             return
@@ -166,7 +168,7 @@ object CameraAutoConnect {
         searching = true
         main.removeCallbacks(timeout)
         main.postDelayed(timeout, FOREGROUND_SCAN_MS)
-        Log.i(Prefs.TAG, "Foreground scan for $address")
+        Log.i(Prefs.TAG, "Foreground scan for $targets")
         onStateChange?.invoke()
     }
 
@@ -175,13 +177,25 @@ object CameraAutoConnect {
         if (callback !== scan) return
         val app = appContext ?: return
         val prefs = Prefs(app)
-        Log.i(Prefs.TAG, "Foreground scan found ${result.device.address} rssi ${result.rssi}")
-        prefs.cameraNearby = true
-        prefs.cameraLastSeen = System.currentTimeMillis()
-        stop()
-        val service = CameraLinkService.instance
-        if (service != null) service.wakeNow() else CameraLinkService.start(app)
-        onStateChange?.invoke()
+        val addr = MultiCameraPolicy.normalizeAddress(result.device.address)
+        val advertisedName = result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
+            ?: FujifilmCamera.name(result.device)
+        Log.i(Prefs.TAG, "Foreground scan found $addr ($advertisedName) rssi ${result.rssi}")
+
+        if (addr.equals(prefs.cameraAddress, ignoreCase = true)) {
+            prefs.setNearbyFor(addr, true)
+            prefs.setLastSeenFor(addr, System.currentTimeMillis())
+            stop()
+            val service = CameraLinkService.instance
+            if (service != null) service.wakeNow() else CameraLinkService.start(app)
+            onStateChange?.invoke()
+        } else {
+            val switched = FujifilmCamera.handleCameraSighting(app, addr, advertisedName, nearby = true)
+            if (switched) {
+                stop()
+                onStateChange?.invoke()
+            }
+        }
     }
 
     fun stop() {

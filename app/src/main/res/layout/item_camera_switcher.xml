@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/cameraCard"
+    style="@style/StudioCard"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="10dp"
+    android:clickable="true"
+    android:focusable="true"
+    app:cardBackgroundColor="@color/studio_surface"
+    app:cardCornerRadius="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="72dp"
+        android:orientation="horizontal"
+        android:padding="12dp">
+
+        <ImageView
+            android:id="@+id/cameraThumb"
+            android:layout_width="76dp"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_studio_thumb"
+            android:clipToOutline="true"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop"
+            tools:src="@drawable/art_gfx_hero" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/cameraName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/studio_text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                tools:text="GFX100S II" />
+
+            <TextView
+                android:id="@+id/cameraSpec"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:letterSpacing="0.06"
+                android:maxLines="1"
+                android:textColor="@color/studio_text_secondary"
+                android:textSize="10sp"
+                tools:text="MEDIUM FORMAT · 44×33 · 102MP" />
+
+            <TextView
+                android:id="@+id/cameraMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/studio_text_secondary"
+                android:textSize="11sp"
+                tools:text="Wi-Fi cached" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/cameraBadge"
+            style="@style/StudioChip"
+            android:layout_marginEnd="0dp"
+            android:fontFamily="sans-serif"
+            android:letterSpacing="0"
+            android:paddingHorizontal="9dp"
+            android:textSize="11sp"
+            tools:text="Active" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

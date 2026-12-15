@@ -396,4 +396,22 @@
     <string name="telemetry_blocked_denied">未授予 Fuji Link 位置权限</string>
     <string name="telemetry_blocked_not_always">请将位置权限设为「始终允许」</string>
     <string name="telemetry_blocked_off">手机定位已关闭</string>
+    <!-- 多相机快切与自动感应切机。 -->
+    <string name="switcher_open">切换相机</string>
+    <string name="switcher_title">切换相机</string>
+    <string name="switcher_count">已配对 %1$d 台</string>
+    <string name="switcher_empty">尚未配对富士相机，请先前往设置配对。</string>
+    <string name="switcher_manage">配对新相机 / 管理设备</string>
+    <string name="switcher_wifi_cached">已缓存 Wi-Fi</string>
+    <string name="switcher_last_seen">上次连接 %1$s</string>
+    <string name="switcher_never_connected">尚未连接</string>
+    <string name="switcher_badge_wifi">Wi-Fi</string>
+    <string name="switcher_badge_ble">蓝牙已连</string>
+    <string name="switcher_badge_active">当前</string>
+    <string name="switcher_badge_online">已开机</string>
+    <string name="switcher_badge_offline">离线</string>
+    <string name="switcher_switched">已切换到 %1$s</string>
+    <string name="camera_auto_switch">自动切换开机相机</string>
+    <string name="camera_auto_switch_explanation">当前相机离线时，检测到其他已配对富士相机开机将自动切换并连接。</string>
+    <string name="camera_list_item_cached">%1$s · 已缓存 Wi-Fi</string>
 </resources>

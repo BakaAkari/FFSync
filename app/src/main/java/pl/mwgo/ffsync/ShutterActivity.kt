@@ -44,6 +44,8 @@ class ShutterActivity : ScreenActivity() {
     private var disconnecting = false
     private var proSheet: ProShutterSheet? = null
     private var telemetrySheet: TelemetrySheet? = null
+    private var switcherSheet: CameraSwitcherSheet? = null
+    private var currentHeroRes: Int = 0
     /** Decodes the filmstrip off the main thread, one load at a time. */
     private val recentLoader = Executors.newSingleThreadExecutor { Thread(it, "home-recent") }
     private val main = Handler(Looper.getMainLooper())
@@ -62,6 +64,7 @@ class ShutterActivity : ScreenActivity() {
         binding.header.versionChip.text = getString(R.string.studio_version, BuildConfig.VERSION_NAME.substringBefore('-'))
 
         showLinkSwitch(prefs.cameraEnabled)
+        binding.header.cameraPicker.setOnClickListener { openCameraSwitcher() }
         binding.header.trashButton.setOnClickListener { startActivity(Intent(this, TrashActivity::class.java)) }
 
         val dial = binding.deck.shutterButton
@@ -159,10 +162,13 @@ class ShutterActivity : ScreenActivity() {
         CameraPhotos.onChange = { update() }
         CameraPhotos.onProgress = { showTransfer() }
         CameraAutoConnect.onStateChange = { update() }
+        FujifilmCamera.onCameraChanged = { _, _ ->
+            applyActiveCamera(animateHero = true)
+            update()
+            loadRecent()
+        }
         val prefs = Prefs(this)
-        val name = prefs.cameraName.ifEmpty { getString(R.string.camera_default_name) }
-        binding.header.cameraTitle.text = name
-        binding.hero.heroSpecLabel.setText(if (name.contains("GFX", ignoreCase = true)) R.string.hero_spec_gfx else R.string.hero_spec_generic)
+        applyActiveCamera(animateHero = false)
         showLinkSwitch(prefs.cameraEnabled)
         if (!CameraLinkService.running) FujifilmCamera.refresh(this)
         // Opened with the camera on: found and connected now, not when the background scan gets to it.
@@ -185,6 +191,7 @@ class ShutterActivity : ScreenActivity() {
         // The sheets are only views of the service; a run goes on without them.
         proSheet?.dismiss()
         telemetrySheet?.dismiss()
+        switcherSheet?.dismiss()
         runCatching { unregisterReceiver(wifiScanReceiver) }
         if (pressed) press(binding.deck.shutterButton, false)
         CameraLinkService.onChange = null
@@ -192,12 +199,49 @@ class ShutterActivity : ScreenActivity() {
         CameraPhotos.onChange = null
         CameraPhotos.onProgress = null
         CameraAutoConnect.onStateChange = null
+        FujifilmCamera.onCameraChanged = null
         CameraAutoConnect.stop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         recentLoader.shutdownNow()
+    }
+
+    /** Updates the header title, hero body silhouette and sensor spec plate to match the active camera. */
+    private fun applyActiveCamera(animateHero: Boolean) {
+        val prefs = Prefs(this)
+        val rawName = prefs.cameraName
+        val displayName = rawName.ifEmpty { getString(R.string.camera_default_name) }
+        val profile = CameraModel.identify(rawName)
+        binding.header.cameraTitle.text = displayName
+        binding.hero.heroSpecLabel.text = profile.specLabel
+        if (currentHeroRes != profile.heroRes) {
+            currentHeroRes = profile.heroRes
+            val heroImg = binding.hero.heroCameraImage
+            if (animateHero) {
+                heroImg.animate().cancel()
+                heroImg.alpha = 0.25f
+                heroImg.setImageResource(profile.heroRes)
+                heroImg.animate().alpha(1f).setDuration(HERO_FADE_MS).start()
+            } else {
+                heroImg.setImageResource(profile.heroRes)
+            }
+        }
+    }
+
+    private fun openCameraSwitcher() {
+        val sheet = switcherSheet ?: CameraSwitcherSheet(
+            context = this,
+            onSwitched = {
+                applyActiveCamera(animateHero = true)
+                showLinkSwitch(Prefs(this).cameraEnabled)
+                update()
+                loadRecent()
+            },
+            onDismiss = { switcherSheet = null },
+        ).also { switcherSheet = it }
+        sheet.show()
     }
 
     private fun openSettings() = startActivity(Intent(this, CameraActivity::class.java))
@@ -464,6 +508,7 @@ class ShutterActivity : ScreenActivity() {
         )
         showSequence()
         telemetrySheet?.refresh()
+        switcherSheet?.refresh()
     }
 
     /** A studio pill, lit emerald when [on]; otherwise muted, its text in [color]. */
@@ -539,6 +584,7 @@ class ShutterActivity : ScreenActivity() {
         private const val PRESSED_SCALE = 0.92f
         private const val PRESS_MS = 55L
         private const val RELEASE_MS = 110L
+        private const val HERO_FADE_MS = 220L
         /** The filmstrip's frames, and how many of the newest photos are tried for them. */
         private const val RECENT_COUNT = 4
         private const val RECENT_TRIES = 12

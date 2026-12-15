@@ -82,6 +82,11 @@ class CameraActivity : ScreenActivity() {
             FujifilmCamera.watch(this)
             updateState()
         }
+        binding.autoSwitchCameraSwitch.isChecked = prefs.autoSwitchCamera
+        binding.autoSwitchCameraSwitch.setOnCheckedChangeListener { _, checked ->
+            prefs.autoSwitchCamera = checked
+            FujifilmCamera.watch(this)
+        }
         binding.bluetoothButton.setOnClickListener { requestBluetooth() }
         binding.notificationsButton.setOnClickListener { requestNotifications() }
         binding.locationButton.setOnClickListener { requestLocation() }
@@ -137,6 +142,7 @@ class CameraActivity : ScreenActivity() {
 
     override fun onResume() {
         super.onResume()
+        FujifilmCamera.onCameraChanged = { _, _ -> refresh() }
         ContextCompat.registerReceiver(
             this,
             linkReceiver,
@@ -161,13 +167,13 @@ class CameraActivity : ScreenActivity() {
 
     override fun onPause() {
         super.onPause()
+        FujifilmCamera.onCameraChanged = null
         unregisterReceiver(linkReceiver)
         unregisterReceiver(bondReceiver)
         stopNearbyScan()
         // A camera just chosen here is looked for again by the screen this one returns to.
         CameraAutoConnect.stop()
         binding.root.removeCallbacks(diagnosticsTick)
-        binding.root.removeCallbacks(connectChosen)
     }
 
     // region Nearby unpaired cameras
@@ -331,13 +337,8 @@ class CameraActivity : ScreenActivity() {
         bondingAddress = null
         bondingName = null
         nearby = nearby.filterNot { it.address.equals(device.address, ignoreCase = true) }
-        FujifilmCamera.hide(this)
-        prefs.cameraAddress = device.address
-        prefs.cameraName = name
-        prefs.cameraEnabled = true
+        FujifilmCamera.switchCamera(this, device.address, name, enable = true, auto = false)
         binding.cameraSwitch.isChecked = true
-        FujifilmCamera.watch(this)
-        CameraLinkService.start(this)
         Toast.makeText(this, getString(R.string.nearby_paired, name), Toast.LENGTH_LONG).show()
         refresh()
         showNearby()
@@ -425,6 +426,7 @@ class CameraActivity : ScreenActivity() {
         if (Permissions.hasForegroundLocation(this) && !Permissions.hasCameraLocation(this)) {
             binding.locationState.setText(R.string.permission_location_partial)
         }
+        binding.autoSwitchCameraSwitch.isChecked = prefs.autoSwitchCamera
         fillCameras()
         FujifilmCamera.refresh(this)
         updateState()
@@ -434,16 +436,21 @@ class CameraActivity : ScreenActivity() {
         // With a single camera among the paired devices there is nothing to choose.
         if (FujifilmCamera.autoSelectSinglePaired(this)) {
             binding.cameraSwitch.isChecked = true
-            connectChosen.run()
+            if (FujifilmCamera.isWatched(this)) {
+                CameraLinkService.start(this)
+                CameraAutoConnect.startIfNeeded(this)
+            }
         }
         val devices = FujifilmCamera.pairedDevices(this)
         bondedAddresses = devices.map { it.address }.toSet()
         binding.cameraList.setOnCheckedChangeListener(null)
         binding.cameraList.removeAllViews()
         devices.forEach { device ->
+            val label = FujifilmCamera.name(device) ?: device.address
+            val cached = prefs.wifiFor(device.address).isNotEmpty()
             val button = MaterialRadioButton(this).apply {
                 id = View.generateViewId()
-                text = FujifilmCamera.name(device) ?: device.address
+                text = if (cached) getString(R.string.camera_list_item_cached, label) else label
                 tag = device
                 minHeight = (48 * resources.displayMetrics.density).toInt()
             }
@@ -459,27 +466,14 @@ class CameraActivity : ScreenActivity() {
     }
 
     private fun choose(device: BluetoothDevice) {
-        if (device.address == prefs.cameraAddress) return
-        FujifilmCamera.hide(this)
-        prefs.cameraAddress = device.address
-        prefs.cameraName = FujifilmCamera.name(device).orEmpty()
-        FujifilmCamera.watch(this)
-        // A link still held by the camera chosen before goes first.
-        if (CameraLinkService.running) {
-            CameraLinkService.stop(this)
-            binding.root.postDelayed(connectChosen, LINK_RESTART_MS)
-        } else {
-            connectChosen.run()
-        }
-        updateState()
-    }
-
-    /** The chosen camera reached for at once, rather than when the background scan reports it. */
-    private val connectChosen = Runnable {
-        if (FujifilmCamera.isWatched(this)) {
-            CameraLinkService.start(this)
-            CameraAutoConnect.startIfNeeded(this)
-        }
+        val switched = FujifilmCamera.switchCamera(
+            context = this,
+            address = device.address,
+            name = FujifilmCamera.name(device),
+            enable = false,
+            auto = false,
+        )
+        if (switched) refresh()
     }
 
     private fun updateState() {
@@ -526,7 +520,7 @@ class CameraActivity : ScreenActivity() {
         }
         val failed = { error: CharSequence? ->
             android.util.Log.w(Prefs.TAG, "Companion link failed: $error")
-            android.widget.Toast.makeText(this, R.string.permission_companion_failed, android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(this, R.string.permission_companion_failed, Toast.LENGTH_LONG).show()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             manager.associate(request, mainExecutor, object : android.companion.CompanionDeviceManager.Callback() {
@@ -586,6 +580,5 @@ class CameraActivity : ScreenActivity() {
         const val DIAGNOSTICS_TICK_MS = 1_000L
         const val NEARBY_SCAN_MS = 15_000L
         const val NEARBY_REDRAW_MS = 500L
-        const val LINK_RESTART_MS = 500L
     }
 }

@@ -7,10 +7,11 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 
 /**
- * Told by the system when the companion camera comes into range or goes, see
+ * Told by the system when a companion camera comes into range or goes, see
  * FujifilmCamera.observe. Unlike the app's own background scan this keeps
  * working while the app's process is frozen: the system scans and binds here,
- * which also lets the link start from the background.
+ * which also lets the link start from the background and auto-switch when
+ * another paired body powers on.
  */
 @RequiresApi(Build.VERSION_CODES.S)
 class CameraPresenceService : CompanionDeviceService() {
@@ -33,11 +34,7 @@ class CameraPresenceService : CompanionDeviceService() {
     }
 
     private fun changed(address: String, nearby: Boolean) {
-        val prefs = Prefs(this)
-        if (!address.equals(prefs.cameraAddress, ignoreCase = true)) return
-        Log.i(Prefs.TAG, "Camera ${prefs.cameraName} ${if (nearby) "in range" else "out of range"}, told by the system")
-        prefs.cameraNearby = nearby
-        prefs.cameraLastSeen = System.currentTimeMillis()
-        FujifilmCamera.refresh(this)
+        Log.i(Prefs.TAG, "System presence $address: ${if (nearby) "in range" else "out of range"}")
+        FujifilmCamera.handleCameraSighting(this, address, rawName = null, nearby = nearby)
     }
 }

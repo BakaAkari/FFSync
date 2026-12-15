@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The home screen's slim header: the camera and its live dot on the left,
-    the communication switch and the trash on the right. Settings live in the
-    dock only. The status bar's inset is added to the top padding from the code.
+    The home screen's slim header: clickable camera picker with its live dot on
+    the left, the communication switch and the trash on the right. Settings live
+    in the dock only. The status bar's inset is added to the top padding from
+    the code.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -12,7 +13,7 @@
     android:gravity="center_vertical"
     android:minHeight="60dp"
     android:orientation="horizontal"
-    android:paddingStart="20dp"
+    android:paddingStart="16dp"
     android:paddingEnd="8dp">
 
     <LinearLayout
@@ -22,31 +23,56 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <View
-            android:id="@+id/statusDot"
-            android:layout_width="9dp"
-            android:layout_height="9dp"
-            android:background="@drawable/bg_status_dot"
-            android:backgroundTint="@color/status_offline" />
-
-        <TextView
-            android:id="@+id/cameraTitle"
+        <LinearLayout
+            android:id="@+id/cameraPicker"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:ellipsize="end"
-            android:letterSpacing="0.02"
-            android:maxLines="1"
-            android:textColor="@color/studio_text_primary"
-            android:textSize="20sp"
-            android:textStyle="bold"
-            tools:text="GFX100S II" />
+            android:layout_weight="0"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:contentDescription="@string/switcher_open"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <View
+                android:id="@+id/statusDot"
+                android:layout_width="9dp"
+                android:layout_height="9dp"
+                android:background="@drawable/bg_status_dot"
+                android:backgroundTint="@color/status_offline" />
+
+            <TextView
+                android:id="@+id/cameraTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:ellipsize="end"
+                android:letterSpacing="0.02"
+                android:maxLines="1"
+                android:maxWidth="172dp"
+                android:textColor="@color/studio_text_primary"
+                android:textSize="19sp"
+                android:textStyle="bold"
+                tools:text="GFX100S II" />
+
+            <ImageView
+                android:id="@+id/cameraChevron"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_marginStart="2dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_expand_more"
+                app:tint="@color/studio_text_secondary" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/versionChip"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="4dp"
             android:background="@drawable/bg_studio_pill"
             android:fontFamily="monospace"
             android:letterSpacing="0.08"
@@ -54,14 +80,14 @@
             android:paddingVertical="2dp"
             android:textColor="@color/studio_text_secondary"
             android:textSize="10sp"
-            tools:text="v0.4" />
+            tools:text="v0.5" />
     </LinearLayout>
 
     <com.google.android.material.materialswitch.MaterialSwitch
         android:id="@+id/linkCheck"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:contentDescription="@string/shutter_link"
         android:tooltipText="@string/shutter_link" />
 

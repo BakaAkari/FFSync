@@ -14,6 +14,9 @@ import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 
@@ -56,24 +59,32 @@ object FujifilmNames {
 }
 
 /**
- * Tells when the chosen Fujifilm camera is on, with or without FUJIFILM XApp.
+ * Tells when any watched Fujifilm camera is on, with or without FUJIFILM XApp,
+ * and coordinates clean manual and automatic switching between paired bodies.
  *
  * A camera that is switched on advertises over Bluetooth LE, which is what XApp
- * scans for before it connects. A background scan matching only the camera's
- * address reports here when the advertising starts and when it stops, even with
- * nothing of this app running. While XApp is connected the camera may stop
- * advertising, so the link itself counts as well, through the system's connect
- * and disconnect broadcasts. Nothing here ever connects to the camera.
+ * scans for before it connects. A background scan matching the active camera
+ * (and, when auto-switch is enabled, all other paired Fujifilm cameras) reports
+ * here when advertising starts and stops, even with nothing of this app running.
  */
 object FujifilmCamera {
 
+    /** Called on the main thread whenever the active camera changes (manual or auto-switch). */
+    var onCameraChanged: ((address: String, name: String) -> Unit)? = null
+
+    private val main = Handler(Looper.getMainLooper())
+    private var pendingRestart: Runnable? = null
+
+    @Volatile
+    private var lastAutoSwitchMs = 0L
+
     /**
-     * Whether the camera is this app's companion device. Only that lets the link
-     * start from the background, when the scan sees the camera switched on; the
-     * user confirms it once in a system dialog.
+     * Whether the camera at [address] (defaults to the active camera) is this
+     * app's companion device. Only that lets the link start from the background,
+     * when the scan sees the camera switched on.
      */
-    fun hasCompanion(context: Context): Boolean {
-        val address = Prefs(context).cameraAddress
+    fun hasCompanion(context: Context, address: String = Prefs(context).cameraAddress): Boolean {
+        if (address.isEmpty()) return false
         val manager = context.getSystemService(android.companion.CompanionDeviceManager::class.java) ?: return false
         return runCatching {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -113,13 +124,29 @@ object FujifilmCamera {
         )
     }
 
+    /** Paired devices that match Fujifilm camera naming. */
+    fun pairedCameras(context: Context): List<BluetoothDevice> =
+        pairedDevices(context).filter { FujifilmNames.looksLikeCamera(name(it)) }
+
+    /**
+     * All Bluetooth addresses currently watched for power-on: the active camera,
+     * plus all other paired Fujifilm cameras when auto-switch is enabled.
+     */
+    fun watchTargets(context: Context): List<String> {
+        val prefs = Prefs(context)
+        return MultiCameraPolicy.watchAddresses(
+            activeAddress = prefs.cameraAddress,
+            pairedCameraAddresses = pairedCameras(context).map { it.address },
+            autoSwitchEnabled = prefs.autoSwitchCamera,
+        )
+    }
+
     @SuppressLint("MissingPermission")
     fun name(device: BluetoothDevice): String? = runCatching { device.name }.getOrNull()
 
-    /** Whether the chosen camera has a Bluetooth LE link to this phone right now. */
+    /** Whether [address] (defaults to the active camera) has a Bluetooth LE link right now. */
     @SuppressLint("MissingPermission")
-    fun isConnected(context: Context): Boolean {
-        val address = Prefs(context).cameraAddress
+    fun isConnected(context: Context, address: String = Prefs(context).cameraAddress): Boolean {
         if (address.isEmpty() || !Permissions.hasBluetoothConnect(context)) return false
         val manager = context.getSystemService(BluetoothManager::class.java) ?: return false
         val connected = runCatching { manager.getConnectedDevices(BluetoothProfile.GATT) }.getOrDefault(emptyList())
@@ -128,6 +155,126 @@ object FujifilmCamera {
 
     fun isOn(context: Context): Boolean =
         Prefs(context).cameraNearby || isConnected(context) || CameraPhotos.active
+
+    /**
+     * Switches the active camera cleanly: closes any previous Wi-Fi session,
+     * updates the active camera in [Prefs], re-arms background watching,
+     * restarts [CameraLinkService] on the new camera, and notifies UI listeners.
+     */
+    fun switchCamera(
+        context: Context,
+        address: String,
+        name: String?,
+        enable: Boolean = false,
+        auto: Boolean = false,
+    ): Boolean {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        val normalized = MultiCameraPolicy.normalizeAddress(address)
+        if (normalized.isEmpty()) return false
+        val resolvedName = name?.takeIf { it.isNotBlank() }
+            ?: pairedDevices(app).firstOrNull { it.address.equals(normalized, ignoreCase = true) }?.let(::name)
+            ?: prefs.knownNameFor(normalized).takeIf { it.isNotBlank() }
+            ?: normalized
+
+        if (normalized.equals(prefs.cameraAddress, ignoreCase = true)) {
+            if (resolvedName != prefs.cameraName && resolvedName.isNotBlank()) {
+                prefs.cameraName = resolvedName
+            }
+            return false
+        }
+        if (auto && CameraPhotos.downloading) return false
+
+        // Release any Wi-Fi / PTP session held by the previous body before switching.
+        if (CameraPhotos.active) CameraPhotos.close()
+        CameraAutoConnect.stop()
+        hide(app)
+        pendingRestart?.let(main::removeCallbacks)
+        pendingRestart = null
+
+        prefs.cameraAddress = normalized
+        prefs.cameraName = resolvedName
+        if (enable) prefs.cameraEnabled = true
+        if (auto) {
+            lastAutoSwitchMs = SystemClock.elapsedRealtime()
+            prefs.setNearbyFor(normalized, true)
+            prefs.setLastSeenFor(normalized, System.currentTimeMillis())
+        }
+        Diagnostics.note("Switched active camera to $resolvedName (${if (auto) "auto" else "manual"})")
+        watch(app)
+
+        val startNew = Runnable {
+            pendingRestart = null
+            if (isWatched(app)) {
+                CameraLinkService.start(app)
+                CameraAutoConnect.startIfNeeded(app)
+            }
+        }
+        if (CameraLinkService.running) {
+            CameraLinkService.stop(app)
+            pendingRestart = startNew
+            main.postDelayed(startNew, LINK_RESTART_MS)
+        } else {
+            startNew.run()
+        }
+
+        main.post { onCameraChanged?.invoke(normalized, resolvedName) }
+        return true
+    }
+
+    /**
+     * Processes a power-on / power-off sighting from BLE background scan,
+     * foreground scan, CompanionDeviceService, or ACL connect/disconnect.
+     * Updates that specific camera's presence state and auto-switches if eligible.
+     */
+    fun handleCameraSighting(
+        context: Context,
+        address: String,
+        rawName: String?,
+        nearby: Boolean,
+    ): Boolean {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        val normalized = MultiCameraPolicy.normalizeAddress(address)
+        if (normalized.isEmpty()) return false
+
+        val paired = pairedDevices(app).firstOrNull { it.address.equals(normalized, ignoreCase = true) }
+        val resolvedName = rawName?.takeIf { it.isNotBlank() }
+            ?: paired?.let(::name)?.takeIf { it.isNotBlank() }
+            ?: prefs.knownNameFor(normalized).takeIf { it.isNotBlank() }
+            ?: normalized
+
+        if (resolvedName != normalized) prefs.setKnownNameFor(normalized, resolvedName)
+        prefs.setNearbyFor(normalized, nearby)
+        prefs.setLastSeenFor(normalized, System.currentTimeMillis())
+
+        if (normalized.equals(prefs.cameraAddress, ignoreCase = true)) {
+            Log.i(Prefs.TAG, "Camera $resolvedName ${if (nearby) "on" else "gone"}")
+            refresh(app)
+            return false
+        }
+
+        val isPairedCamera = paired != null && FujifilmNames.looksLikeCamera(resolvedName)
+        if (!nearby || !isPairedCamera) return false
+
+        val shouldSwitch = MultiCameraPolicy.shouldAutoSwitch(
+            autoSwitchEnabled = prefs.autoSwitchCamera,
+            cameraEnabled = prefs.cameraEnabled,
+            activeAddress = prefs.cameraAddress,
+            candidateAddress = normalized,
+            candidateIsPairedCamera = true,
+            activeBleReady = CameraLinkService.instance?.ready == true,
+            wifiActive = CameraPhotos.active,
+            sequenceRunning = CameraLinkService.currentSequenceState() is ShutterSequence.State.Running,
+            nowMs = SystemClock.elapsedRealtime(),
+            lastAutoSwitchMs = lastAutoSwitchMs,
+        )
+        if (!shouldSwitch) {
+            Log.i(Prefs.TAG, "Paired camera $resolvedName powered on, keeping active ${prefs.cameraName}")
+            return false
+        }
+        return switchCamera(app, normalized, resolvedName, auto = true)
+    }
 
     /**
      * Brings the notification, and the link that sends the location and time,
@@ -163,7 +310,7 @@ object FujifilmCamera {
     }
 
     /**
-     * Starts the background scan for the chosen camera, or stops it when the
+     * Starts the background scan for the watched cameras, or stops it when the
      * feature is off. The system keeps it across the app's death but not across
      * a reboot or an update, which call this again.
      */
@@ -177,34 +324,33 @@ object FujifilmCamera {
         }
         // A live link says the camera is on whatever the scan has yet to report.
         if (!isConnected(context) && CameraLinkService.instance?.ready != true) prefs.cameraNearby = false
-        if (isWatched(context) && scanner != null && Permissions.hasBluetoothScan(context)) {
-            val filter = ScanFilter.Builder().setDeviceAddress(prefs.cameraAddress.uppercase()).build()
+        val targets = watchTargets(context)
+        if (isWatched(context) && targets.isNotEmpty() && scanner != null && Permissions.hasBluetoothScan(context)) {
+            val filters = targets.map { addr -> ScanFilter.Builder().setDeviceAddress(addr).build() }
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
                 .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH or ScanSettings.CALLBACK_TYPE_MATCH_LOST)
                 .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
                 .setNumOfMatches(ScanSettings.MATCH_NUM_ONE_ADVERTISEMENT)
                 .build()
-            val result = runCatching { scanner.startScan(listOf(filter), settings, intent) }
-            Log.i(Prefs.TAG, "Watching for ${prefs.cameraName} ${prefs.cameraAddress}: ${result.getOrNull() ?: result.exceptionOrNull()}")
+            val result = runCatching { scanner.startScan(filters, settings, intent) }
+            Log.i(Prefs.TAG, "Watching ${targets.size} camera(s) $targets: ${result.getOrNull() ?: result.exceptionOrNull()}")
         }
-        observe(context)
+        observe(context, targets)
         refresh(context)
     }
 
     /**
-     * Has the system tell CameraPresenceService when the companion camera comes
-     * into range or goes, and stops that for any other associated device. The
-     * scan above stops while the app's process is frozen, as Samsung does soon
-     * after the app leaves the screen; the system's own scan does not.
+     * Has the system tell CameraPresenceService when any watched companion camera
+     * comes into range or goes, and stops observing un-watched devices.
      */
-    private fun observe(context: Context) {
+    private fun observe(context: Context, targets: List<String> = watchTargets(context)) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
         val manager = context.getSystemService(android.companion.CompanionDeviceManager::class.java) ?: return
-        val address = Prefs(context).cameraAddress
         val watched = isWatched(context)
+        val targetSet = targets.map(MultiCameraPolicy::normalizeAddress).toSet()
         companions(manager).forEach { (id, mac) ->
-            val camera = watched && mac.equals(address, ignoreCase = true)
+            val camera = watched && MultiCameraPolicy.normalizeAddress(mac) in targetSet
             val result = runCatching {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.BAKLAVA && id != null) {
                     val request = android.companion.ObservingDevicePresenceRequest.Builder().setAssociationId(id).build()
@@ -250,10 +396,6 @@ object FujifilmCamera {
         return prefs.cameraEnabled && prefs.cameraAddress.isNotEmpty() && Permissions.hasBluetoothConnect(context)
     }
 
-    /**
-     * Whether the camera's own Wi-Fi is in range, as it is while the camera waits
-     * for a phone with Bluetooth silent. Read from the phone's latest scan.
-     */
     /**
      * Whether looking for the camera's Wi-Fi is worth it: only a camera seen
      * lately may still be waiting on its network. Android counts every Wi-Fi
@@ -345,6 +487,7 @@ object FujifilmCamera {
     private const val REQUEST_SCAN = 41
     const val NOTIFICATION_ID = 40
     private const val REQUEST_OPEN = 40
+    private const val LINK_RESTART_MS = 500L
     private const val XAPP_PACKAGE = "com.fujifilm.xapp"
 }
 
@@ -362,14 +505,21 @@ class FujifilmCameraReceiver : BroadcastReceiver() {
     }
 
     private fun scanned(context: Context, intent: Intent) {
-        val prefs = Prefs(context)
         val error = intent.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0)
         if (error != 0) {
             Log.w(Prefs.TAG, "Camera scan failed with $error")
             return
         }
         val type = intent.getIntExtra(BluetoothLeScanner.EXTRA_CALLBACK_TYPE, 0)
+        val nearby = type and ScanSettings.CALLBACK_TYPE_MATCH_LOST == 0
         val results = scanResults(intent)
+        if (results.isEmpty()) {
+            val prefs = Prefs(context)
+            if (prefs.cameraAddress.isNotEmpty()) {
+                FujifilmCamera.handleCameraSighting(context, prefs.cameraAddress, prefs.cameraName, nearby)
+            }
+            return
+        }
         results.forEach { result ->
             val record = result.scanRecord
             Log.i(
@@ -377,24 +527,23 @@ class FujifilmCameraReceiver : BroadcastReceiver() {
                 "Camera scan type $type: ${result.device.address} rssi ${result.rssi} " +
                     "services ${record?.serviceUuids} data ${record?.manufacturerSpecificData}",
             )
+            val advertisedName = record?.deviceName?.takeIf { it.isNotBlank() } ?: FujifilmCamera.name(result.device)
+            FujifilmCamera.handleCameraSighting(context, result.device.address, advertisedName, nearby)
         }
-        prefs.cameraNearby = type and ScanSettings.CALLBACK_TYPE_MATCH_LOST == 0
-        prefs.cameraLastSeen = System.currentTimeMillis()
-        Log.i(Prefs.TAG, "Camera ${prefs.cameraName} ${if (prefs.cameraNearby) "on" else "gone"}")
-        FujifilmCamera.refresh(context)
     }
 
     private fun linked(context: Context, intent: Intent) {
         val device = intent.bluetoothDevice() ?: return
         val prefs = Prefs(context)
-        if (!device.address.equals(prefs.cameraAddress, ignoreCase = true)) return
+        val addr = MultiCameraPolicy.normalizeAddress(device.address)
+        val watchedTargets = FujifilmCamera.watchTargets(context)
+        if (addr !in watchedTargets && !addr.equals(prefs.cameraAddress, ignoreCase = true)) return
         val connected = intent.action == BluetoothDevice.ACTION_ACL_CONNECTED
-        Log.i(Prefs.TAG, "Camera ${prefs.cameraName} ${if (connected) "connected" else "disconnected"}")
+        val deviceName = FujifilmCamera.name(device)
+        Log.i(Prefs.TAG, "Camera ${deviceName ?: addr} ${if (connected) "connected" else "disconnected"}")
         // Switched off while connected, the camera never advertised to say it
         // was gone, so the link going down is what says it.
-        if (!connected) prefs.cameraNearby = false
-        prefs.cameraLastSeen = System.currentTimeMillis()
-        FujifilmCamera.refresh(context)
+        FujifilmCamera.handleCameraSighting(context, addr, deviceName, nearby = connected)
     }
 
     private fun scanResults(intent: Intent): List<ScanResult> =

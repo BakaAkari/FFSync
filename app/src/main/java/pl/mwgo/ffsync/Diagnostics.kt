@@ -38,7 +38,7 @@ object Diagnostics {
      * phone, then the recent lines, oldest first, with secrets taken out.
      */
     fun report(context: Context, summary: String): String {
-        val secrets = Prefs(context).cameraWifi.split('\n').takeIf { it.size == 3 }?.let { listOf(it[1]) }.orEmpty()
+        val secrets = Prefs(context).allWifiSecrets()
         val head = "${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
             "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}"
         val lines = format(ring.entries(), TimeZone.getDefault())
