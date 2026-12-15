@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:padding="1dp">
@@ -23,8 +24,7 @@
         android:padding="4dp"
         android:src="@drawable/ic_play"
         android:visibility="gone"
-        app:tint="#FFFFFFFF"
-        xmlns:app="http://schemas.android.com/apk/res-auto" />
+        app:tint="#FFFFFFFF" />
 
     <!-- A raw, told apart from the JPEG of the same shot. -->
     <TextView
@@ -39,6 +39,22 @@
         android:text="@string/photos_raw_badge"
         android:textColor="#FFFFFFFF"
         android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- SD card slot badge (S1 / S2), shown only when photos span multiple slots. -->
+    <TextView
+        android:id="@+id/slotBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_badge"
+        android:fontFamily="monospace"
+        android:paddingHorizontal="5dp"
+        android:paddingVertical="1dp"
+        android:textColor="#E6FFFFFF"
+        android:textSize="10sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
@@ -70,6 +86,5 @@
         android:contentDescription="@string/photos_on_camera_only"
         android:src="@drawable/ic_eye"
         android:visibility="gone"
-        app:tint="#E6FFFFFF"
-        xmlns:app="http://schemas.android.com/apk/res-auto" />
+        app:tint="#E6FFFFFF" />
 </FrameLayout>

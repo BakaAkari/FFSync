@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
@@ -20,8 +21,83 @@
         android:scaleType="centerInside"
         android:src="@drawable/ic_play"
         android:visibility="gone"
-        app:tint="#FFFFFFFF"
-        xmlns:app="http://schemas.android.com/apk/res-auto" />
+        app:tint="#FFFFFFFF" />
+
+    <!-- Live progress overlay while downloading a large video from the camera, with Cancel. -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/videoDownloadCard"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:layout_marginHorizontal="28dp"
+        android:minWidth="260dp"
+        android:visibility="gone"
+        app:cardBackgroundColor="#E014171A"
+        app:cardCornerRadius="18dp"
+        app:cardElevation="6dp"
+        app:strokeColor="#33FFFFFF"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="18dp"
+            android:paddingBottom="14dp">
+
+            <TextView
+                android:id="@+id/videoDownloadTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="middle"
+                android:maxLines="1"
+                android:text="@string/photos_video_downloading"
+                android:textColor="#FFFFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/videoDownloadBar"
+                android:layout_width="220dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:indeterminate="true"
+                app:indicatorColor="#FF81C995"
+                app:trackColor="#33FFFFFF"
+                app:trackCornerRadius="3dp"
+                app:trackThickness="5dp" />
+
+            <TextView
+                android:id="@+id/videoDownloadStats"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFeatureSettings="tnum"
+                android:gravity="center"
+                android:maxLines="2"
+                android:textColor="#CCFFFFFF"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/videoDownloadCancel"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="#26FFFFFF"
+                android:minHeight="40dp"
+                android:paddingHorizontal="18dp"
+                android:text="@string/photos_video_cancel"
+                android:textColor="#FFFFFFFF"
+                android:textSize="13sp"
+                app:cornerRadius="20dp"
+                app:icon="@drawable/ic_close"
+                app:iconSize="16dp"
+                app:iconTint="#FFFFFFFF" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
 
     <ProgressBar
         android:id="@+id/progress"
@@ -41,8 +117,7 @@
         android:contentDescription="@string/photos_on_camera_only"
         android:src="@drawable/ic_eye"
         android:visibility="gone"
-        app:tint="#E6FFFFFF"
-        xmlns:app="http://schemas.android.com/apk/res-auto" />
+        app:tint="#E6FFFFFF" />
 
     <!--
         A photo still only on the camera shows its preview, a raw the JPEG inside
@@ -62,8 +137,7 @@
         android:visibility="gone"
         app:icon="@drawable/ic_download"
         app:iconSize="18dp"
-        app:iconTint="#FFFFFFFF"
-        xmlns:app="http://schemas.android.com/apk/res-auto" />
+        app:iconTint="#FFFFFFFF" />
 
     <TextView
         android:id="@+id/note"

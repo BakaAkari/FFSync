@@ -13,6 +13,7 @@ data class TransferProgress(
     val bytesPerSecond: Double,
     val fileIndex: Int,
     val fileCount: Int,
+    val key: String = "",
 )
 
 /** How a download off the camera goes on, chunk by chunk: kept apart from the session to be tested alone. */

@@ -426,4 +426,50 @@
     <string name="camera_auto_switch">Auto-switch on power-on</string>
     <string name="camera_auto_switch_explanation">While the current camera is offline, automatically switch when another paired Fujifilm camera turns on.</string>
     <string name="camera_list_item_cached">%1$s · Wi-Fi cached</string>
+    <!-- Gallery dual-slot, film simulation filtering, background transfer notification, and video download cancel. -->
+    <string name="photos_filter_slot">Slot %1$d</string>
+    <string name="photos_slot_badge">S%1$d</string>
+    <string name="photos_filter_film">Film ▾</string>
+    <string name="photos_filter_film_active">%1$s ▾</string>
+    <string name="photos_filter_film_title">Film Simulation</string>
+    <string name="photos_filter_film_all">All film simulations</string>
+    <string name="photos_filter_film_item">%1$s (%2$d)</string>
+    <string name="photos_filter_empty">No photos match the active filters.</string>
+    <string name="photos_filter_reset">Reset filters</string>
+    <string name="info_slot">Card slot</string>
+    <string name="photos_video_downloading">Downloading video…</string>
+    <string name="photos_video_waiting">Preparing video download…</string>
+    <string name="photos_video_waiting_size">Preparing download · %1$s</string>
+    <string name="photos_video_canceling">Canceling…</string>
+    <string name="photos_video_cancel">Cancel</string>
+    <string name="photos_video_canceled">Video download canceled</string>
+    <string name="transfer_channel">Photo transfer</string>
+    <string name="transfer_channel_description">Progress and cancel controls while importing photos or downloading videos in the background.</string>
+    <string name="transfer_notify_bulk_title">Importing %1$d/%2$d · %3$s</string>
+    <string name="transfer_notify_single_title">Downloading %1$s</string>
+    <string name="transfer_notify_preparing_title">Preparing transfer · %1$s</string>
+    <string name="transfer_notify_preparing_text">Connecting to camera Wi-Fi…</string>
+    <string name="transfer_notify_reconnecting_title">Reconnecting to %1$s…</string>
+    <string name="transfer_notify_reconnecting_text">Transfer will resume automatically</string>
+    <string name="transfer_notify_stop">Stop</string>
+    <string name="transfer_notify_done_title">Import complete · %1$s</string>
+    <string name="transfer_notify_stopped_title">Import stopped · %1$s</string>
+    <plurals name="transfer_notify_done_text">
+        <item quantity="one">Imported %1$d item to gallery</item>
+        <item quantity="other">Imported %1$d items to gallery</item>
+    </plurals>
+    <!-- Cache governance and storage settings. -->
+    <string name="section_storage">Storage &amp; cache</string>
+    <string name="cache_title">Image preview cache</string>
+    <string name="cache_measuring">Calculating…</string>
+    <string name="cache_empty">Empty (0 B)</string>
+    <plurals name="cache_summary">
+        <item quantity="one">%1$s · %2$d file (256 MB auto limit)</item>
+        <item quantity="other">%1$s · %2$d files (256 MB auto limit)</item>
+    </plurals>
+    <string name="cache_clear">Clear</string>
+    <string name="cache_clearing">Clearing…</string>
+    <string name="cache_cleared">Cleared %1$s of image cache</string>
+    <string name="cache_cleared_empty">Image cache is already empty</string>
+    <string name="cache_explanation">Stores camera thumbnails, previews, and local grid tiles for fast browsing. Automatically capped at 256 MB (oldest evicted first) and cleaned when SD card photos are deleted or imported. Never deletes original photos imported to your phone gallery.</string>
 </resources>

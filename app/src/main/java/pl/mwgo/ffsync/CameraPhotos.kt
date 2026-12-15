@@ -69,6 +69,51 @@ object CameraPhotos {
     val active: Boolean
         get() = importing != null || state is State.Busy || state is State.Ready
 
+    /** Whether a bulk import or single-file download is actively running or queued. */
+    val hasActiveTransfer: Boolean
+        get() = downloading || importing != null || transfers > 0
+
+    /** Current state snapshot for [CameraTransferService]'s foreground notification. */
+    fun transferSnapshot(): TransferNotificationModel.Snapshot = TransferNotificationModel.build(
+        downloading = downloading,
+        importing = importing,
+        progress = progress,
+        activeTransfers = transfers,
+        reconnecting = recovering,
+    )
+
+    /** Active single-file fetch cancel tokens keyed by [Photo.key]. */
+    private val fetchCancels = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
+
+    /**
+     * Cancels an in-flight single-file/video [fetch] cleanly at the next 1 MiB PTP chunk boundary
+     * without dropping the camera's Wi-Fi session.
+     */
+    fun cancelFetch(key: String) {
+        fetchCancels[key]?.let { token ->
+            if (token.compareAndSet(false, true)) {
+                Diagnostics.note("Canceling download of $key")
+                changed()
+            }
+        }
+    }
+
+    /** Cancels all active single-file fetches (e.g. from the foreground notification Stop button). */
+    fun cancelActiveFetch() {
+        var any = false
+        fetchCancels.values.forEach { token ->
+            if (token.compareAndSet(false, true)) any = true
+        }
+        if (any) {
+            Diagnostics.note("Canceling active download from notification")
+            changed()
+        }
+    }
+
+    fun isFetching(key: String): Boolean = fetchCancels.containsKey(key)
+
+    fun isFetchCanceling(key: String): Boolean = fetchCancels[key]?.get() == true
+
     private val main = Handler(Looper.getMainLooper())
     /**
      * One PTP transaction at a time, on this thread. The picture on screen goes
@@ -537,6 +582,10 @@ object CameraPhotos {
             deleteTrashed(context, session)
             adoptCopies(context)
             remember(context)
+            if (pending == null) {
+                pruneMissingLocalCopies(context, force = true)
+                scheduleOrphanCacheCleanup(context)
+            }
             pending
         } catch (error: Exception) {
             // Ended meanwhile, by hand or for taking too long: that has been told already.
@@ -709,10 +758,14 @@ object CameraPhotos {
             inlineThumbWriting.add(photoKey)
             previewProcessor.execute {
                 try {
+                    if (!info.isVideo) FilmSimulationIndex.recordFromBytes(context, photoKey, fast)
                     val oriented = runCatching { upright(fast, info, listOf(fast)) }.getOrNull()
                         ?: runCatching { orientFastThumb(fast) }.getOrNull()
                         ?: fast
-                    if (!saveFile.exists()) writeFileAtomically(saveFile, oriented)
+                    if (!saveFile.exists()) {
+                        writeFileAtomically(saveFile, oriented)
+                        PhotoCacheManager.scheduleLruTrim(context)
+                    }
                 } finally {
                     inlineThumbWriting.remove(photoKey)
                 }
@@ -1166,7 +1219,10 @@ object CameraPhotos {
                 enqueueBackfill(context, session, attempt, state)
             } else {
                 deleteTrashed(context, session)
+                adoptCopies(context)
                 remember(context)
+                pruneMissingLocalCopies(context, force = true)
+                scheduleOrphanCacheCleanup(context)
                 val totalMs = android.os.SystemClock.elapsedRealtime() - state.startedAtMs
                 Diagnostics.note("Backfill complete in ${totalMs}ms (${state.answered.size} listed): ${state.reader.summary()}")
                 main.post { if (attempt == generation) changed() }
@@ -1174,26 +1230,200 @@ object CameraPhotos {
         }
     }
 
+    private fun listingFile(context: Context, address: String): File =
+        File(context.filesDir, PhotoCachePolicy.listingFileName(address))
+
     /**
-     * The camera's list as it was, so the next look shows what is still only
-     * on the camera at once, before any session: name and date, with the
-     * previews already cached.
+     * The camera's list as it was, stored per camera MAC address so switching
+     * cameras offline never mixes SD card listings across bodies.
      */
     private fun remember(context: Context) {
         val address = Prefs(context).cameraAddress
         val json = JSONObject()
         cameraPhotos.forEach { info ->
-            json.put(key(address, info), JSONObject().put("name", info.filename).put("taken", taken(info.captureDate)))
+            json.put(
+                key(address, info),
+                JSONObject()
+                    .put("name", info.filename)
+                    .put("taken", taken(info.captureDate))
+                    .put("size", info.size)
+                    .put("slot", info.slot),
+            )
         }
-        runCatching { File(context.filesDir, LISTING_FILE).writeText(json.toString()) }
+        writeFileAtomically(listingFile(context, address), json.toString().toByteArray())
     }
 
     private fun remembered(context: Context): List<Photo> {
-        val json = runCatching { JSONObject(File(context.filesDir, LISTING_FILE).readText()) }.getOrNull() ?: return emptyList()
+        val address = Prefs(context).cameraAddress
+        val perCamera = listingFile(context, address)
+        val json = if (perCamera.exists()) {
+            runCatching { JSONObject(perCamera.readText()) }.getOrNull()
+        } else {
+            // One-time migration from legacy global camera-listing.json: keep only keys belonging to this camera.
+            val legacy = File(context.filesDir, LISTING_FILE)
+            runCatching { JSONObject(legacy.readText()) }.getOrNull()?.let { old ->
+                val filtered = JSONObject()
+                old.keys().forEach { key ->
+                    if (PhotoCachePolicy.keyBelongsToCamera(key, address)) {
+                        filtered.put(key, old.getJSONObject(key))
+                    }
+                }
+                if (address.isNotEmpty()) {
+                    writeFileAtomically(perCamera, filtered.toString().toByteArray())
+                }
+                filtered
+            }
+        } ?: return emptyList()
         return json.keys().asSequence().map { key ->
             val entry = json.getJSONObject(key)
-            Photo(key, null, entry.optString("name"), takenOf(key, entry), null)
+            Photo(
+                key = key,
+                handle = null,
+                filename = entry.optString("name"),
+                taken = takenOf(key, entry),
+                uri = null,
+                size = entry.optLong("size", 0L),
+                slot = entry.optInt("slot", 0),
+            )
         }.toList()
+    }
+
+    /** Union of all camera keys currently live or remembered across all paired cameras. */
+    private fun allKnownCameraKeys(context: Context): Set<String> {
+        val keys = HashSet<String>()
+        val address = Prefs(context).cameraAddress
+        if (state is State.Ready) {
+            cameraPhotos.forEach { keys += key(address, it) }
+        }
+        context.filesDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val name = file.name
+            if (name == LISTING_FILE || (name.startsWith("camera-listing-") && name.endsWith(".json"))) {
+                runCatching {
+                    val json = JSONObject(file.readText())
+                    json.keys().forEach { keys += it }
+                }
+            }
+        }
+        return keys
+    }
+
+    @Volatile private var lastGhostCheckMs = 0L
+
+    /**
+     * Verifies that MediaStore URIs recorded in [History] still exist on the phone.
+     * Uses batched `_ID IN (...)` queries per collection (<10 ms) plus a per-URI
+     * `openAssetFileDescriptor` confirmation for any suspected missing item so a
+     * revoked permission or transient error can never cause false-positive pruning.
+     *
+     * Confirmed-deleted local photos are:
+     * - Converted to `skipped` if still on the camera SD card (cleanly shown as "on camera" without re-importing)
+     * - Removed from History completely if no longer on the camera (eliminating ghost black tiles)
+     */
+    private fun pruneMissingLocalCopies(context: Context, force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastGhostCheckMs != 0L && now - lastGhostCheckMs < PhotoCachePolicy.GHOST_VERIFY_INTERVAL_MS) return
+        lastGhostCheckMs = now
+
+        val history = History(context)
+        val localEntries = history.all()
+        if (localEntries.isEmpty()) return
+
+        val resolver = context.contentResolver
+        val suspectedMissing = mutableListOf<Pair<String, String>>()
+        val byCollection = HashMap<String, MutableList<Triple<String, String, Long>>>()
+
+        for ((key, entry) in localEntries) {
+            val uriStr = entry.optString("uri").takeIf { it.isNotEmpty() } ?: continue
+            val collection = PhotoCachePolicy.collectionUriFromItem(uriStr)
+            val id = PhotoCachePolicy.mediaStoreIdFromUri(uriStr)
+            if (collection != null && id != null) {
+                byCollection.getOrPut(collection) { mutableListOf() } += Triple(key, uriStr, id)
+            } else {
+                suspectedMissing += key to uriStr
+            }
+        }
+
+        for ((collectionStr, items) in byCollection) {
+            val collectionUri = Uri.parse(collectionStr)
+            items.chunked(200).forEach { chunk ->
+                val foundIds = HashSet<Long>()
+                val idsClause = chunk.joinToString(",") { it.third.toString() }
+                val queriedOk = runCatching {
+                    resolver.query(
+                        collectionUri,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        "${MediaStore.MediaColumns._ID} IN ($idsClause)",
+                        null,
+                        null,
+                    )?.use { cursor ->
+                        while (cursor.moveToNext()) foundIds += cursor.getLong(0)
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                if (!queriedOk) return@forEach
+                for ((key, uriStr, id) in chunk) {
+                    if (id !in foundIds) suspectedMissing += key to uriStr
+                }
+            }
+        }
+
+        if (suspectedMissing.isEmpty()) return
+
+        // Double-check every suspected missing URI via openAssetFileDescriptor: only FileNotFound/IllegalArgument confirms deletion.
+        val confirmedMissing = mutableListOf<Pair<String, String>>()
+        for ((key, uriStr) in suspectedMissing) {
+            val uri = Uri.parse(uriStr)
+            val confirmedGone = try {
+                val fd = resolver.openAssetFileDescriptor(uri, "r")
+                if (fd != null) {
+                    fd.close()
+                    false
+                } else {
+                    true
+                }
+            } catch (_: java.io.FileNotFoundException) {
+                true
+            } catch (_: IllegalArgumentException) {
+                true
+            } catch (_: SecurityException) {
+                // Permission denied (e.g. READ_MEDIA_IMAGES revoked): keep safe, never prune.
+                false
+            } catch (_: Exception) {
+                false
+            }
+            if (confirmedGone) confirmedMissing += key to uriStr
+        }
+
+        if (confirmedMissing.isEmpty()) return
+
+        val onAnyCard = allKnownCameraKeys(context)
+        val reconciled = history.reconcileMissing(confirmedMissing.map { it.first }, onAnyCard)
+        confirmedMissing.forEach { (_, uriStr) -> PhotoCacheManager.evictLocalTile(context, uriStr) }
+        if (reconciled > 0) {
+            Diagnostics.note("Pruned $reconciled missing local gallery reference(s)")
+            scheduleOrphanCacheCleanup(context)
+        }
+    }
+
+    /** Launches background orphan & 256 MB LRU cache maintenance based on current live/remembered camera & local sets. */
+    private fun scheduleOrphanCacheCleanup(context: Context) {
+        val history = History(context)
+        val localEntries = history.all()
+        val importedKeys = localEntries.keys
+        val validLocalUris = localEntries.values.mapNotNullTo(HashSet()) { it.optString("uri").takeIf { u -> u.isNotEmpty() } }
+        val cameraKeys = allKnownCameraKeys(context)
+        val unimportedCameraKeys = cameraKeys.filterTo(HashSet()) { it !in importedKeys }
+        val allLiveKeys = HashSet<String>(cameraKeys.size + importedKeys.size).apply {
+            addAll(cameraKeys)
+            addAll(importedKeys)
+        }
+        PhotoCacheManager.pruneOrphans(
+            context = context,
+            unimportedCameraKeys = unimportedCameraKeys,
+            validLocalUris = validLocalUris,
+            allLiveKeys = allLiveKeys,
+        )
     }
 
     /**
@@ -1504,11 +1734,13 @@ object CameraPhotos {
     private fun changed() {
         onChange?.invoke()
         CameraLinkService.instance?.photosChanged()
+        appContext?.let { CameraTransferService.sync(it, fromProgress = false) }
     }
 
     private fun progressed() {
         onProgress?.invoke()
         CameraLinkService.instance?.progressChanged()
+        appContext?.let { CameraTransferService.sync(it, fromProgress = true) }
     }
 
     // endregion
@@ -1517,6 +1749,7 @@ object CameraPhotos {
 
     /** The camera's pictures with what was imported before, newest first. */
     fun photos(context: Context): List<Photo> {
+        pruneMissingLocalCopies(context, force = false)
         val store = History(context)
         val address = Prefs(context).cameraAddress
         val listed = if (state is State.Ready) {
@@ -1531,9 +1764,11 @@ object CameraPhotos {
         val onCamera = listed
             .filter { it.key !in trashed }
         val keys = onCamera.map { it.key }.toSet()
-        val onlyHere = store.all().filterKeys { it !in keys }.map { (key, entry) ->
-            Photo(key, null, entry.optString("name"), takenOf(key, entry), Uri.parse(entry.optString("uri")))
-        }
+        val onlyHere = store.all()
+            .filterKeys { it !in keys && PhotoCachePolicy.keyBelongsToCamera(it, address) }
+            .map { (key, entry) ->
+                Photo(key, null, entry.optString("name"), takenOf(key, entry), Uri.parse(entry.optString("uri")))
+            }
         return (onCamera + onlyHere).sortedByDescending { it.taken }
     }
 
@@ -1593,6 +1828,8 @@ object CameraPhotos {
         stopping = false
         downloading = true
         leaveAfter = leave
+        appContext = app
+        CameraTransferService.sync(app, fromProgress = false)
         connect(app, otherwise = { if (downloading) finishImport() }) {
             val onCamera = photos(app).filter { it.handle != null }
             val keys = choosers.flatMap { it(onCamera) }.distinct()
@@ -1719,9 +1956,12 @@ object CameraPhotos {
         downloading = false
         importing = null
         progress = null
-        changed()
         val stopped = stopping
         stopping = false
+        changed()
+        if (!held && run != null && run.imported > 0) {
+            appContext?.let { CameraTransferService.notifyCompleted(it, run.imported, stopped) }
+        }
         done.forEach { it(run?.imported ?: 0, stopped) }
     }
 
@@ -1747,7 +1987,20 @@ object CameraPhotos {
     }
 
     /** The full picture into the gallery, unless it is there already; the result on the main thread. */
-    fun fetch(context: Context, photo: Photo, done: (Uri?) -> Unit) {
+    fun fetch(context: Context, photo: Photo, done: (Uri?) -> Unit) =
+        fetch(context, photo, onCanceled = null, done = done)
+
+    /**
+     * Fetches the full original of [photo] into the gallery. May be cleanly canceled
+     * via [cancelFetch] at the next 1 MiB chunk boundary without tearing down Wi-Fi;
+     * when canceled, [onCanceled] is invoked instead of [done] if provided.
+     */
+    fun fetch(
+        context: Context,
+        photo: Photo,
+        onCanceled: (() -> Unit)? = null,
+        done: (Uri?) -> Unit,
+    ) {
         if (photo.uri != null) {
             done(photo.uri)
             return
@@ -1757,16 +2010,32 @@ object CameraPhotos {
             done(null)
             return
         }
-        connect(app, otherwise = { done(null) }) {
+        val cancelToken = fetchCancels[photo.key]?.takeIf { !it.get() }
+            ?: java.util.concurrent.atomic.AtomicBoolean(false).also { fetchCancels[photo.key] = it }
+
+        fun finishFetch(uri: Uri?) {
+            fetchCancels.remove(photo.key, cancelToken)
+            if (uri == null && cancelToken.get()) {
+                if (onCanceled != null) onCanceled() else done(null)
+            } else {
+                done(uri)
+            }
+        }
+
+        connect(app, otherwise = { finishFetch(null) }) {
+            if (cancelToken.get()) {
+                finishFetch(null)
+                return@connect
+            }
             // Its handle always from this session: one from an earlier session, before the Wi-Fi dropped, may name another file now.
             val current = photos(app).firstOrNull { it.key == photo.key && it.handle != null }
-                ?: return@connect done(null)
-            fetchOnWorker(app, current) { uri, retry ->
+                ?: return@connect finishFetch(null)
+            fetchOnWorker(app, current, cancelled = { cancelToken.get() }) { uri, retry ->
                 // Asked again once the camera's Wi-Fi is back, for the handle it has then.
-                if (retry) return@fetchOnWorker fetch(app, photo, done)
+                if (retry && !cancelToken.get()) return@fetchOnWorker fetch(app, photo, onCanceled, done)
                 if (importing == null && state is State.Ready) update(State.Ready)
                 scheduleRest()
-                done(uri)
+                finishFetch(uri)
             }
         }
     }
@@ -1998,10 +2267,16 @@ object CameraPhotos {
                 ptp?.takeIf { issued == generation }?.let { fetchRawPreview(it, handle, photo.slot, urgent, photo.isRaw) }
             }.onFailure { if (it is java.net.SocketTimeoutException) throw it }.getOrNull()
             previewProcessor.execute {
+                if (raw != null && !photo.isVideo) {
+                    FilmSimulationIndex.recordFromBytes(app, photo.key, raw.bytes)
+                }
                 val bytes = raw?.let { processRawPreview(it) }
                 if (bytes != null) {
                     val saveTo = if (raw.isFullPreview) fullFile else targetFile
-                    if (!saveTo.exists()) writeFileAtomically(saveTo, bytes)
+                    if (!saveTo.exists()) {
+                        writeFileAtomically(saveTo, bytes)
+                        PhotoCacheManager.scheduleLruTrim(app)
+                    }
                 }
                 main.post {
                     if (issued == generation && state is State.Ready && importing == null) scheduleRest()
@@ -2016,6 +2291,7 @@ object CameraPhotos {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         previewProcessor.execute {
             if (cancelled.get()) return@execute
+            PhotoCacheManager.touch(file)
             val bytes = runCatching { file.readBytes() }.getOrNull()
             main.post { if (!cancelled.get()) done(bytes) }
         }
@@ -2033,6 +2309,7 @@ object CameraPhotos {
 
     private fun deliverCachedOnProcessor(file: File, waitKey: String, issued: Int) {
         previewProcessor.execute {
+            PhotoCacheManager.touch(file)
             val bytes = runCatching { file.readBytes() }.getOrNull()
             main.post {
                 if (issued == generation && state is State.Ready && importing == null) scheduleRest()
@@ -2067,6 +2344,12 @@ object CameraPhotos {
             scheduleRest()
         }
     }
+
+    internal fun hasCachedPreview(context: Context, key: String): Boolean =
+        File(File(context.cacheDir, PREVIEWS_DIR), "${key.hashCode()}.jpg").exists()
+
+    internal fun cachedPreviewFile(context: Context, key: String): File =
+        previewFile(context, key)
 
     private fun previewFile(context: Context, key: String) =
         File(File(context.cacheDir, PREVIEWS_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
@@ -2308,17 +2591,21 @@ object CameraPhotos {
         stoppable: Boolean = false,
         priority: Int = URGENT,
         position: Pair<Int, Int> = 0 to 1,
+        cancelled: () -> Boolean = { false },
         done: (uri: Uri?, retry: Boolean) -> Unit,
     ) {
         val handle = photo.handle ?: return done(null, false)
         val issued = generation
         transfers++
+        appContext = context.applicationContext
+        CameraTransferService.sync(context, fromProgress = false)
         val finish = { uri: Uri?, error: Throwable? ->
             main.post {
-                transfers--
+                transfers = (transfers - 1).coerceAtLeast(0)
                 progress = null
                 if (uri != null && !recovering) reconnects = 0
-                done(uri, error != null && carryOn(error, issued, stoppable))
+                CameraTransferService.sync(context, fromProgress = false)
+                done(uri, error != null && !cancelled() && carryOn(error, issued, stoppable))
             }
         }
         onWorker(priority) {
@@ -2328,10 +2615,10 @@ object CameraPhotos {
                 History(context).uri(photo.key)?.let { return@runCatching it }
                 // Thrown away while it waited: not brought down at all.
                 if (photo.key in History(context).trashed()) return@runCatching null
-                if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
+                if ((stoppable && stopping) || cancelled()) throw java.util.concurrent.CancellationException("stopped")
                 // Its handle may name another picture in a later session.
                 if (issued != generation) throw java.io.IOException("session ended")
-                download(context, handle, photo.slot, stoppable, issued, position)
+                download(context, handle, photo.slot, stoppable, issued, position, cancelled)
             }
             result.exceptionOrNull()?.let {
                 Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
@@ -2346,7 +2633,15 @@ object CameraPhotos {
      * across a dropped Wi-Fi, then whole into MediaStore. A partial file left
      * from before is carried on from its last 512 byte boundary.
      */
-    private fun download(context: Context, handle: Int, slot: Int, stoppable: Boolean, issued: Int, position: Pair<Int, Int>): Uri {
+    private fun download(
+        context: Context,
+        handle: Int,
+        slot: Int,
+        stoppable: Boolean,
+        issued: Int,
+        position: Pair<Int, Int>,
+        cancelled: () -> Boolean = { false },
+    ): Uri {
         val session = ptp ?: throw java.io.IOException("no session")
         if (!ensureSlot(session, slot)) throw FujiPtp.PtpException("Could not switch to card slot $slot")
         lastInfoTarget = null
@@ -2355,7 +2650,8 @@ object CameraPhotos {
             val info = readObjectInfo(session, handle, slot)
             val prefs = Prefs(context)
             val taken = taken(info.captureDate)
-            val part = partFile(context, key(prefs.cameraAddress, info))
+            val fileKey = key(prefs.cameraAddress, info)
+            val part = partFile(context, fileKey)
             try {
                 java.io.RandomAccessFile(part, "rw").use { file ->
                     var offset = CameraTransfer.resumeOffset(file.length(), info.size)
@@ -2370,7 +2666,7 @@ object CameraPhotos {
                         val now = android.os.SystemClock.elapsedRealtime()
                         val rate = speed.add(now, bytes)
                         if (throttle.due(now)) {
-                            val moved = TransferProgress(info.filename, bytes, info.size, rate, position.first, position.second)
+                            val moved = TransferProgress(info.filename, bytes, info.size, rate, position.first, position.second, key = fileKey)
                             main.post {
                                 if (issued != generation) return@post
                                 progress = moved
@@ -2380,7 +2676,7 @@ object CameraPhotos {
                     }
                     report(offset)
                     while (true) {
-                        if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
+                        if ((stoppable && stopping) || cancelled()) throw java.util.concurrent.CancellationException("stopped")
                         val chunk = session.partial(handle, offset, FujiPtp.CHUNK)
                         file.write(chunk)
                         offset += chunk.size
@@ -2462,6 +2758,7 @@ object CameraPhotos {
             } else {
                 history.add(key, uri, info.filename, taken)
             }
+            PhotoCacheManager.evictCameraPreview(context, key)
             return uri
         } finally {
             lastInfoTarget = null
@@ -2575,6 +2872,32 @@ object CameraPhotos {
 
         fun remove(key: String) {
             if (json.remove(key) != null) synchronized(CameraPhotos) { file.writeText(json.toString()) }
+        }
+
+        /**
+         * Reconciles History entries whose local MediaStore copy was deleted outside the app:
+         * - Still on card -> mark skipped (removes broken URI so it shows as "on camera" without re-importing)
+         * - Gone from card too -> remove completely so no ghost tile remains
+         */
+        fun reconcileMissing(missingKeys: List<String>, onAnyCard: Set<String>): Int {
+            var changedCount = 0
+            for (key in missingKeys) {
+                val entry = json.optJSONObject(key) ?: continue
+                if (entry.optBoolean("trashed")) continue
+                when (PhotoCachePolicy.reconcileMissingLocal(key in onAnyCard)) {
+                    PhotoCachePolicy.MissingLocalAction.MARK_SKIPPED -> {
+                        val name = entry.optString("name")
+                        val taken = entry.optLong("taken")
+                        json.put(key, JSONObject().put("skipped", true).put("name", name).put("taken", taken))
+                    }
+                    PhotoCachePolicy.MissingLocalAction.REMOVE_HISTORY -> {
+                        json.remove(key)
+                    }
+                }
+                changedCount++
+            }
+            if (changedCount > 0) synchronized(CameraPhotos) { file.writeText(json.toString()) }
+            return changedCount
         }
 
         class Entry(val key: String, val uri: Uri?, val name: String, val taken: Long)

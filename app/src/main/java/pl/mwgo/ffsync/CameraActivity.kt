@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.radiobutton.MaterialRadioButton
 import pl.mwgo.ffsync.databinding.ActivityCameraBinding
 import pl.mwgo.ffsync.databinding.ItemNearbyCameraBinding
+import java.util.concurrent.Executors
 
 /**
  * The Fujifilm camera to watch, whether to watch it, and the two grants it takes.
@@ -33,6 +34,8 @@ class CameraActivity : ScreenActivity() {
 
     private lateinit var binding: ActivityCameraBinding
     private lateinit var prefs: Prefs
+    private val cacheExecutor = Executors.newSingleThreadExecutor()
+    private var clearingCache = false
 
     private val bluetoothPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -91,6 +94,7 @@ class CameraActivity : ScreenActivity() {
         binding.notificationsButton.setOnClickListener { requestNotifications() }
         binding.locationButton.setOnClickListener { requestLocation() }
         binding.companionButton.setOnClickListener { requestCompanion() }
+        binding.clearCacheButton.setOnClickListener { clearImageCache() }
 
         binding.geoSwitch.isChecked = prefs.cameraGeoEnabled
         binding.geoSwitch.setOnCheckedChangeListener { _, checked ->
@@ -175,6 +179,69 @@ class CameraActivity : ScreenActivity() {
         CameraAutoConnect.stop()
         binding.root.removeCallbacks(diagnosticsTick)
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cacheExecutor.shutdown()
+    }
+
+    // region Storage & cache
+
+    private fun refreshCacheStats() {
+        if (clearingCache) return
+        if (binding.cacheState.text.isNullOrEmpty()) {
+            binding.cacheState.setText(R.string.cache_measuring)
+            binding.clearCacheButton.isEnabled = false
+        }
+        val app = applicationContext
+        cacheExecutor.execute {
+            val stats = runCatching { PhotoCacheManager.measure(app) }.getOrNull() ?: return@execute
+            runOnUiThread {
+                if (!isDestroyed && !clearingCache) bindCacheStats(stats)
+            }
+        }
+    }
+
+    private fun bindCacheStats(stats: PhotoCacheManager.Stats) {
+        binding.clearCacheButton.setText(R.string.cache_clear)
+        if (stats.fileCount <= 0 && stats.totalBytes <= 0L) {
+            binding.cacheState.setText(R.string.cache_empty)
+            binding.clearCacheButton.isEnabled = false
+        } else {
+            binding.cacheState.text = resources.getQuantityString(
+                R.plurals.cache_summary,
+                stats.fileCount,
+                CameraTransfer.formatBytes(stats.totalBytes),
+                stats.fileCount,
+            )
+            binding.clearCacheButton.isEnabled = true
+        }
+    }
+
+    private fun clearImageCache() {
+        if (clearingCache) return
+        clearingCache = true
+        binding.clearCacheButton.isEnabled = false
+        binding.clearCacheButton.setText(R.string.cache_clearing)
+        val app = applicationContext
+        cacheExecutor.execute {
+            val freed = runCatching { PhotoCacheManager.clearAll(app) }.getOrDefault(0L)
+            val stats = runCatching { PhotoCacheManager.measure(app) }.getOrNull()
+            runOnUiThread {
+                clearingCache = false
+                if (isDestroyed) return@runOnUiThread
+                if (stats != null) bindCacheStats(stats) else refreshCacheStats()
+                val message = if (freed > 0L) {
+                    getString(R.string.cache_cleared, CameraTransfer.formatBytes(freed))
+                } else {
+                    getString(R.string.cache_cleared_empty)
+                }
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // endregion
 
     // region Nearby unpaired cameras
 
@@ -427,6 +494,7 @@ class CameraActivity : ScreenActivity() {
             binding.locationState.setText(R.string.permission_location_partial)
         }
         binding.autoSwitchCameraSwitch.isChecked = prefs.autoSwitchCamera
+        refreshCacheStats()
         fillCameras()
         FujifilmCamera.refresh(this)
         updateState()
