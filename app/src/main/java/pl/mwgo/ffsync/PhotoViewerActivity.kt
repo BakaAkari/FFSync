@@ -53,7 +53,9 @@ class PhotoViewerActivity : ScreenActivity() {
     private lateinit var binding: ActivityPhotoViewerBinding
     private val pages = Pages()
     private val tiles = Tiles()
-    private val decoder = Executors.newFixedThreadPool(2)
+    private val decoder = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors().coerceIn(3, 6))
+    /** Bumped on each new viewport/scroll so visible tiles load top-to-bottom ahead of older off-screen batches. */
+    private var previewBatch = CameraPhotos.nextPreviewBatch()
     /** Lighter copies made to share, one after the other, out of the decoder's way. */
     private val exporter = Executors.newSingleThreadExecutor()
     private val lister = Executors.newSingleThreadExecutor()
@@ -213,6 +215,11 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         binding.grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) = updateToNewest()
+            override fun onScrollStateChanged(view: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING || newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    previewBatch = CameraPhotos.nextPreviewBatch()
+                }
+            }
         })
         binding.toNewest.setOnClickListener { scrollToNewest() }
         // The tiles start below the header, whatever its height with or without the filters.
@@ -397,6 +404,10 @@ class PhotoViewerActivity : ScreenActivity() {
             if (shown != photos) pages.notifyDataSetChanged()
             photos = shown
             this.syncs = syncs
+            previewBatch = CameraPhotos.nextPreviewBatch()
+            if (CameraPhotos.state is CameraPhotos.State.Ready && photos.isNotEmpty()) {
+                CameraPhotos.prefetch(this, photos, siblings, batch = previewBatch)
+            }
             tiles.build(photos, syncs)
             if (restoreTiles && photos.isNotEmpty()) {
                 restoreTiles = false
@@ -2135,8 +2146,12 @@ class PhotoViewerActivity : ScreenActivity() {
             when (val row = rows[position]) {
                 is Long -> (holder as DayHeader).bind(row)
                 is SyncMark -> (holder.itemView as SyncLineView).show(syncLabel(row.sync.at), row.age)
-                is CameraPhotos.Photo -> (holder as Tile).bind(row)
+                is CameraPhotos.Photo -> (holder as Tile).bind(row, position)
             }
+        }
+
+        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+            (holder as? Tile)?.recycled()
         }
     }
 
@@ -2168,6 +2183,13 @@ class PhotoViewerActivity : ScreenActivity() {
         private val check: View = view.findViewById(R.id.check)
         private val dim: View = view.findViewById(R.id.dim)
         private var key: String? = null
+        private var cancelThumb: (() -> Unit)? = null
+
+        fun recycled() {
+            cancelThumb?.invoke()
+            cancelThumb = null
+            key = null
+        }
 
         fun showSelection(photo: CameraPhotos.Photo) {
             val chosen = photo.key in selected
@@ -2175,7 +2197,9 @@ class PhotoViewerActivity : ScreenActivity() {
             dim.visibility = if (chosen) View.VISIBLE else View.GONE
         }
 
-        fun bind(photo: CameraPhotos.Photo) {
+        fun bind(photo: CameraPhotos.Photo, rank: Int) {
+            cancelThumb?.invoke()
+            cancelThumb = null
             key = photo.key
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
             video.visibility = if (photo.isVideo) View.VISIBLE else View.GONE
@@ -2212,7 +2236,14 @@ class PhotoViewerActivity : ScreenActivity() {
                 }
             } else {
                 // A raw's tile from the JPEG of the same shot where there is one: a small read, not megabytes.
-                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes ->
+                cancelThumb = CameraPhotos.thumbnail(
+                    this@PhotoViewerActivity,
+                    photo,
+                    sibling = siblings[photo.key],
+                    batch = previewBatch,
+                    rank = rank,
+                ) { bytes ->
+                    if (key != photo.key) return@thumbnail
                     decodeOff(bytes) { bitmap -> bitmap?.let { deliver(photo.key, it) } }
                 }
             }

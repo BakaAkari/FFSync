@@ -79,18 +79,37 @@ object CameraPhotos {
     private val worker = java.util.concurrent.ThreadPoolExecutor(
         1, 1, 0, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.PriorityBlockingQueue(),
     ) { Thread(it, "camera-photos") }
+    /** Parallel CPU/EXIF/disk pool so preview decoding and cache I/O never stall the PTP socket thread. */
+    private val previewProcessor = java.util.concurrent.Executors.newFixedThreadPool(
+        Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+    ) { Thread(it, "camera-preview-proc") }
     private val order = java.util.concurrent.atomic.AtomicLong()
 
-    private class Job(val priority: Int, val number: Long, val block: () -> Unit) : Runnable, Comparable<Job> {
+    private class Job(
+        val priority: Int,
+        val batch: Long,
+        val rank: Int,
+        val number: Long,
+        val block: () -> Unit,
+    ) : Runnable, Comparable<Job> {
         override fun run() = block()
-        override fun compareTo(other: Job): Int =
-            compareValuesBy(this, other, { it.priority }, { if (it.priority == PREVIEW) -it.number else it.number })
+        override fun compareTo(other: Job): Int = CameraWifiPlan.compareJobs(
+            previewPriority = PREVIEW,
+            aPriority = priority,
+            aBatch = batch,
+            aRank = rank,
+            aNumber = number,
+            bPriority = other.priority,
+            bBatch = other.batch,
+            bRank = other.rank,
+            bNumber = other.number,
+        )
     }
 
-    /** Previews newest first: the ones just scrolled to matter most. */
-    private fun onWorker(priority: Int = URGENT, block: () -> Unit) {
+    /** Previews run newest batch first, and top-to-bottom ([rank] ascending) within the same screen. */
+    private fun onWorker(priority: Int = URGENT, batch: Long = 0L, rank: Int = 0, block: () -> Unit) {
         val issued = generation
-        worker.execute(Job(priority, order.incrementAndGet()) {
+        worker.execute(Job(priority, batch, rank, order.incrementAndGet()) {
             try {
                 block()
             } catch (error: java.net.SocketTimeoutException) {
@@ -217,18 +236,25 @@ object CameraPhotos {
     }
 
     /**
-     * A camera with a passphrase, as the GFX100S II, keeps its SSID hidden: it is
-     * looked for by probing first, and once more as a visible one if not found so.
+     * Joins the camera's Wi-Fi using the remembered visibility mode (or visible
+     * immediately when the SSID is already in the phone's scan results), falling
+     * back once to the opposite visibility mode only if the first attempt misses.
      */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun join(
         context: Context,
         wifi: CameraLinkService.Wifi,
-        timeoutMs: Int = JOIN_TIMEOUT_MS,
-        hidden: Boolean = wifi.passphrase.isNotEmpty(),
+        timeoutMs: Int = PRIMARY_JOIN_TIMEOUT_MS,
+        hidden: Boolean = CameraWifiPlan.preferHidden(
+            ssid = wifi.ssid,
+            passphrase = wifi.passphrase,
+            visibleInScan = FujifilmCamera.wifiVisible(context),
+            rememberedMode = Prefs(context).cameraWifiMode,
+        ),
+        allowFallback: Boolean = true,
     ) {
         update(State.Busy(R.string.photos_step_join))
-        Diagnostics.note("Joining the camera's Wi-Fi ${wifi.ssid}${if (hidden) ", hidden" else ""}")
+        Diagnostics.note("Joining the camera's Wi-Fi ${wifi.ssid}${if (hidden) ", hidden" else ", visible"}")
         val attempt = generation
         val specifier = WifiNetworkSpecifier.Builder()
             .setSsid(wifi.ssid)
@@ -244,7 +270,8 @@ object CameraPhotos {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(available: Network) {
-                Diagnostics.note("Joined the camera's Wi-Fi${if (hidden) ", hidden" else ""}")
+                Diagnostics.note("Joined the camera's Wi-Fi${if (hidden) ", hidden" else ", visible"}")
+                Prefs(context).cameraWifiMode = CameraWifiPlan.encodeMode(wifi.ssid, hidden)
                 network = available
                 main.post { if (attempt == generation) hold(context) }
                 onWorker { open(context, available) }
@@ -254,10 +281,11 @@ object CameraPhotos {
                 main.post {
                     if (attempt != generation || networkCallback !== this) return@post
                     networkCallback = null
-                    Diagnostics.note("The camera's Wi-Fi not found${if (hidden) " as hidden" else ""}")
-                    if (hidden) {
-                        Log.i(Prefs.TAG, "The camera's Wi-Fi not found as hidden, looking for it as visible")
-                        join(context, wifi, timeoutMs, hidden = false)
+                    Diagnostics.note("The camera's Wi-Fi not found${if (hidden) " as hidden" else " as visible"}")
+                    if (allowFallback) {
+                        val nextHidden = !hidden
+                        Log.i(Prefs.TAG, "The camera's Wi-Fi not found as ${if (hidden) "hidden" else "visible"}, retrying as ${if (nextHidden) "hidden" else "visible"}")
+                        join(context, wifi, FALLBACK_JOIN_TIMEOUT_MS, hidden = nextHidden, allowFallback = false)
                     } else {
                         fail(context.getString(R.string.photos_join_failed))
                     }
@@ -337,17 +365,23 @@ object CameraPhotos {
         val name = FujifilmCamera.phoneName(context)
         val deadline = System.currentTimeMillis() + CONNECT_WINDOW_MS
         var last: Exception? = null
+        var tries = 0
         while (System.currentTimeMillis() < deadline) {
             if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
+            val timeoutMs = CameraWifiPlan.connectTimeoutMs(tries++)
             try {
-                return FujiPtp.open(name, bind = { socket ->
-                    available.bindSocket(socket)
-                    Diagnostics.note("Socket bound to the camera's network $available")
-                })
+                return FujiPtp.open(
+                    name = name,
+                    bind = { socket ->
+                        available.bindSocket(socket)
+                        Diagnostics.note("Socket bound to the camera's network $available")
+                    },
+                    timeoutMs = timeoutMs,
+                )
             } catch (error: Exception) {
                 last = error
-                Diagnostics.note("No PTP session yet: ${describe(error)}")
-                Thread.sleep(if (error is FujiPtp.PtpException) 500 else 1_000)
+                Diagnostics.note("No PTP session yet (try $tries, ${timeoutMs}ms): ${describe(error)}")
+                Thread.sleep(if (error is FujiPtp.PtpException) 350 else 500)
             }
         }
         throw last ?: IllegalStateException("no connection")
@@ -445,8 +479,11 @@ object CameraPhotos {
         val address = Prefs(context).cameraAddress
         val unknown = cameraPhotos.filter { !history.knows(key(address, it)) }
         if (unknown.isEmpty()) return
+        val window = CameraWifiPlan.adoptDateWindow(unknown.map { taken(it.captureDate) }, SAME_PICTURE_MS)
+        val selection = window?.let { "${MediaStore.MediaColumns.DATE_TAKEN} >= ? AND ${MediaStore.MediaColumns.DATE_TAKEN} <= ?" }
+        val selectionArgs = window?.let { arrayOf(it.first.toString(), it.last.toString()) }
         val onPhone = HashMap<String, MutableList<Copy>>()
-        listOf(
+        if (window != null) listOf(
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
             // Where a raw goes that the pictures collection would not take, see insert.
@@ -456,7 +493,7 @@ object CameraPhotos {
                 context.contentResolver.query(
                     collection,
                     arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_TAKEN),
-                    null, null, null,
+                    selection, selectionArgs, null,
                 )?.use { cursor ->
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(1) ?: continue
@@ -818,7 +855,10 @@ object CameraPhotos {
             if (previewsFirst) {
                 val wanted = keys.toSet()
                 val siblings = CameraListing.siblings(onCamera)
-                onCamera.filter { it.key in wanted }.forEach { thumbnail(app, it, sibling = siblings[it.key]) {} }
+                val batchId = nextPreviewBatch()
+                onCamera.filter { it.key in wanted }.forEachIndexed { index, photo ->
+                    thumbnail(app, photo, sibling = siblings[photo.key], batch = batchId, rank = index) {}
+                }
             }
             val run = Batch(keys, leaveAfter)
             batch = run
@@ -1081,45 +1121,166 @@ object CameraPhotos {
      * with no JPEG beside it, is the raw's own read; kept under the raw's
      * key, it is what the raw shows from then on, tile or not.
      */
-    fun thumbnail(context: Context, photo: Photo, urgent: Boolean = false, sibling: Photo? = null, done: (ByteArray?) -> Unit) {
-        val file = previewFile(context, photo.key)
-        if (file.exists()) {
-            done(file.readBytes())
-            return
+    private val previewBatchCounter = java.util.concurrent.atomic.AtomicLong()
+
+    /** Allocates a monotonically increasing batch id for a screenful of grid tile requests. */
+    fun nextPreviewBatch(): Long = previewBatchCounter.incrementAndGet()
+
+    /**
+     * Proactively starts fetching the first [limit] uncached camera thumbnails in
+     * top-to-bottom order as soon as the session is ready, without waiting for
+     * RecyclerView layout and bind passes to finish.
+     */
+    fun prefetch(
+        context: Context,
+        photos: List<Photo>,
+        siblings: Map<String, Photo>,
+        batch: Long = nextPreviewBatch(),
+        limit: Int = PREFETCH_COUNT,
+    ) {
+        if (state !is State.Ready) return
+        val app = context.applicationContext
+        var queued = 0
+        for (photo in photos) {
+            if (queued >= limit) break
+            if (photo.uri != null || photo.handle == null) continue
+            val target = if (photo.isRaw && siblings[photo.key] != null) siblings.getValue(photo.key) else photo
+            if (target.uri != null || target.handle == null) continue
+            if (previewFile(app, target.key).exists()) continue
+            if (target.isRaw && rawTileFile(app, target.key).exists()) continue
+            thumbnail(app, photo, urgent = false, sibling = siblings[photo.key], batch = batch, rank = queued) {}
+            queued++
         }
-        if (sibling != null && photo.isRaw && !urgent) {
+    }
+
+    /**
+     * Fetches or reads a cached camera preview. Returns a cancellation callback
+     * that unregisters [done]; if a non-urgent grid tile scrolls off-screen before
+     * its PTP read begins, the worker skips it in 0 ms.
+     */
+    fun thumbnail(
+        context: Context,
+        photo: Photo,
+        urgent: Boolean = false,
+        sibling: Photo? = null,
+        batch: Long = 0L,
+        rank: Int = 0,
+        done: (ByteArray?) -> Unit,
+    ): () -> Unit {
+        val app = context.applicationContext
+        val fullFile = previewFile(app, photo.key)
+        if (fullFile.exists()) {
+            return readCachedOffMain(fullFile, done)
+        }
+        val rawGridTile = photo.isRaw && !urgent
+        if (sibling != null && rawGridTile) {
             val local = sibling.uri
-            when {
-                local != null -> localPreview(context, local, done)
+            return when {
+                local != null -> localPreview(app, local, done)
                 // Its preview cached or asked for under its own key, shared with its tile.
-                previewFile(context, sibling.key).exists() || sibling.handle != null && state is State.Ready ->
-                    thumbnail(context, sibling, done = done)
-                else -> done(oldPreview(context, photo.key))
+                previewFile(app, sibling.key).exists() || sibling.handle != null && state is State.Ready ->
+                    thumbnail(app, sibling, urgent = false, sibling = null, batch = batch, rank = rank, done = done)
+                else -> readOldPreviewOffMain(app, photo.key, done)
             }
-            return
+        }
+        if (rawGridTile) {
+            val tileFile = rawTileFile(app, photo.key)
+            if (tileFile.exists()) {
+                return readCachedOffMain(tileFile, done)
+            }
         }
         val handle = photo.handle
-        if (handle == null || state !is State.Ready) return done(oldPreview(context, photo.key))
-        // Every change during an import binds the grid again; a tile already asked for waits for that answer.
-        val waiters = previewWaiters[photo.key]
-        if (waiters != null && !urgent) {
-            waiters.add(done)
-            return
+        if (handle == null || state !is State.Ready) {
+            return readOldPreviewOffMain(app, photo.key, done)
         }
-        previewWaiters.getOrPut(photo.key) { mutableListOf() }.add(done)
-        val issued = generation
-        onWorker(if (urgent) URGENT else PREVIEW) {
-            // An urgent request may come after a grid one for the same picture had it written.
-            // Its handle is of the session it was asked in only: a preview of another picture would be kept as this one's.
-            val bytes = runCatching { if (file.exists()) file.readBytes() else ptp?.takeIf { issued == generation }?.let { exifThumbnail(it, handle) } }
-                .onFailure { if (it is java.net.SocketTimeoutException) throw it }
-                .getOrNull()
-            if (bytes != null && !file.exists()) runCatching { file.writeBytes(bytes) }
-            main.post {
-                if (state is State.Ready && importing == null) scheduleRest()
-                previewWaiters.remove(photo.key)?.forEach { it(bytes) }
+        val waitKey = if (rawGridTile) RAW_TILE_WAIT_PREFIX + photo.key else photo.key
+        val alreadyQueued = synchronized(previewWaiters) {
+            val existing = previewWaiters[waitKey]
+            if (existing != null) {
+                existing.add(done)
+                !urgent
+            } else {
+                previewWaiters[waitKey] = mutableListOf(done)
+                false
             }
         }
+        val cancel: () -> Unit = {
+            synchronized(previewWaiters) {
+                previewWaiters[waitKey]?.let { list ->
+                    list.remove(done)
+                    if (list.isEmpty()) previewWaiters.remove(waitKey)
+                }
+            }
+        }
+        if (alreadyQueued) return cancel
+        val targetFile = if (rawGridTile) rawTileFile(app, photo.key) else fullFile
+        val issued = generation
+        onWorker(if (urgent) URGENT else PREVIEW, batch = batch, rank = rank) {
+            // Skip non-urgent grid tiles that scrolled off-screen before the PTP socket reached them.
+            if (!urgent && !hasPreviewWaiters(waitKey)) return@onWorker
+            // An urgent request may come after a grid one for the same picture had it written.
+            if (fullFile.exists()) {
+                deliverCachedOnProcessor(fullFile, waitKey, issued)
+                return@onWorker
+            }
+            if (rawGridTile && targetFile.exists()) {
+                deliverCachedOnProcessor(targetFile, waitKey, issued)
+                return@onWorker
+            }
+            // Pure PTP network I/O on the single socket thread; CPU decode/rotate/disk runs in parallel on previewProcessor.
+            val raw = runCatching {
+                ptp?.takeIf { issued == generation }?.let { fetchRawPreview(it, handle, urgent) }
+            }.onFailure { if (it is java.net.SocketTimeoutException) throw it }.getOrNull()
+            previewProcessor.execute {
+                val bytes = raw?.let { processRawPreview(it) }
+                if (bytes != null) {
+                    val saveTo = if (raw.isFullPreview) fullFile else targetFile
+                    if (!saveTo.exists()) runCatching { saveTo.writeBytes(bytes) }
+                }
+                main.post {
+                    if (issued == generation && state is State.Ready && importing == null) scheduleRest()
+                    drainPreviewWaiters(waitKey, bytes)
+                }
+            }
+        }
+        return cancel
+    }
+
+    private fun readCachedOffMain(file: File, done: (ByteArray?) -> Unit): () -> Unit {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        previewProcessor.execute {
+            if (cancelled.get()) return@execute
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            main.post { if (!cancelled.get()) done(bytes) }
+        }
+        return { cancelled.set(true) }
+    }
+
+    private fun readOldPreviewOffMain(context: Context, key: String, done: (ByteArray?) -> Unit): () -> Unit {
+        val file = File(File(context.cacheDir, OLD_PREVIEWS_DIR), "${key.hashCode()}.jpg")
+        if (!file.exists()) {
+            done(null)
+            return {}
+        }
+        return readCachedOffMain(file, done)
+    }
+
+    private fun deliverCachedOnProcessor(file: File, waitKey: String, issued: Int) {
+        previewProcessor.execute {
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            main.post {
+                if (issued == generation && state is State.Ready && importing == null) scheduleRest()
+                drainPreviewWaiters(waitKey, bytes)
+            }
+        }
+    }
+
+    private fun hasPreviewWaiters(waitKey: String): Boolean =
+        synchronized(previewWaiters) { previewWaiters[waitKey]?.isNotEmpty() == true }
+
+    private fun drainPreviewWaiters(waitKey: String, bytes: ByteArray?) {
+        val callbacks = synchronized(previewWaiters) { previewWaiters.remove(waitKey)?.toList() }
+        callbacks?.forEach { it(bytes) }
     }
 
     /**
@@ -1144,15 +1305,17 @@ object CameraPhotos {
     private fun previewFile(context: Context, key: String) =
         File(File(context.cacheDir, PREVIEWS_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
 
-    private fun oldPreview(context: Context, key: String): ByteArray? =
-        File(File(context.cacheDir, OLD_PREVIEWS_DIR), "${key.hashCode()}.jpg").takeIf { it.exists() }?.readBytes()
+    private fun rawTileFile(context: Context, key: String) =
+        File(File(context.cacheDir, RAW_TILES_DIR).apply { mkdirs() }, "${key.hashCode()}.jpg")
 
     /**
      * The gallery's small copy of a picture on the phone, as a preview: no
      * word with the camera at all. Off the main thread, the result on it.
      */
-    private fun localPreview(context: Context, uri: Uri, done: (ByteArray?) -> Unit) {
+    private fun localPreview(context: Context, uri: Uri, done: (ByteArray?) -> Unit): () -> Unit {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         local.execute {
+            if (cancelled.get()) return@execute
             val bytes = runCatching {
                 val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     context.contentResolver.loadThumbnail(uri, android.util.Size(LOCAL_PREVIEW_SIDE, LOCAL_PREVIEW_SIDE), null)
@@ -1166,49 +1329,91 @@ object CameraPhotos {
                     }
                 }
             }.onFailure { Log.w(Prefs.TAG, "No preview read from $uri", it) }.getOrNull()
-            main.post { done(bytes) }
+            main.post { if (!cancelled.get()) done(bytes) }
         }
+        return { cancelled.set(true) }
     }
 
     /** Previews of pictures on the phone, away from the camera's one thread. */
     private val local = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "camera-photos-local") }
 
-    /** Main thread only: who waits for the preview of each picture asked for. */
+    /** Guarded by synchronized(previewWaiters): who waits for the preview of each picture asked for. */
     private val previewWaiters = HashMap<String, MutableList<(ByteArray?) -> Unit>>()
 
+    /** Raw network bytes fetched on the PTP thread, handed off to [previewProcessor] for CPU work. */
+    private class RawPreview(
+        val bytes: ByteArray,
+        val info: FujiPtp.ObjectInfo?,
+        val wholeJpeg: Boolean,
+        val isVideo: Boolean,
+        val isFullPreview: Boolean,
+    )
+
     /**
-     * A preview from the head of the file. While the camera serves XApp's
-     * gallery, GetThumb gets no answer and Fuji's own thumbnail operation takes
-     * only the newest picture.
+     * Pure PTP network stage: reads only what the camera must serve over Wi-Fi.
+     * For non-urgent RAW-only grid tiles, reads only the 128 KiB head of the
+     * embedded JPEG (holding its EXIF preview) instead of downloading megabytes.
      */
-    private fun exifThumbnail(session: FujiPtp, handle: Int): ByteArray? {
+    private fun fetchRawPreview(session: FujiPtp, handle: Int, urgent: Boolean): RawPreview? {
         // Not in the download's mode: the camera answers about half a second sooner. It serves
         // a file only once asked for its info, and leaves a read without it to time out.
         val info = session.objectInfo(handle)
         if (info.isRaw) {
-            // A raw's JPEG is too big for the head of the file, and the raw itself too big to read: just the JPEG's bytes.
+            if (!urgent) {
+                val head = FujiPtp.rafThumbnailHead(THUMBNAIL_HEAD) { offset, size -> session.partial(handle, offset, size) }
+                if (head != null) {
+                    return RawPreview(head, info = info, wholeJpeg = false, isVideo = false, isFullPreview = false)
+                }
+            }
             val jpeg = FujiPtp.rafJpeg(THUMBNAIL_HEAD) { offset, size -> session.partial(handle, offset, size) } ?: return null
-            return runCatching { upright(jpeg, null, listOf(jpeg)) }.getOrNull() ?: jpeg
+            return RawPreview(jpeg, info = null, wholeJpeg = true, isVideo = false, isFullPreview = true)
         }
         val head = session.partial(handle, 0, THUMBNAIL_HEAD)
-        // A film's object info gives the sensor's size, not the frame's: nothing to cut to.
-        return runCatching { if (info.isVideo) null else upright(head, info) }.getOrNull() ?: FujiPtp.embeddedJpeg(head)
+        return RawPreview(head, info = info, wholeJpeg = false, isVideo = info.isVideo, isFullPreview = true)
+    }
+
+    /** Parallel CPU stage on [previewProcessor]: extracts, orients, and crops without blocking PTP. */
+    private fun processRawPreview(raw: RawPreview): ByteArray? {
+        if (raw.wholeJpeg) {
+            return runCatching { upright(raw.bytes, null, listOf(raw.bytes)) }.getOrNull() ?: raw.bytes
+        }
+        if (raw.isVideo) return FujiPtp.embeddedJpeg(raw.bytes)
+        return runCatching { upright(raw.bytes, raw.info) }.getOrNull() ?: FujiPtp.embeddedJpeg(raw.bytes)
     }
 
     /**
      * The largest preview in the head, fit for a big tile: next to the EXIF
-     * thumbnail of 160×120 the camera keeps one of 640×480. Both are 4:3 with
-     * black bars around a picture of other proportions, and lie as the sensor
-     * saw them; cut to the picture and set upright as its EXIF says.
+     * thumbnail of 160×120 the camera keeps one of 640×480. Inspects dimensions
+     * with inJustDecodeBounds first so smaller candidates are never decoded, and
+     * skips Bitmap decode + JPEG re-encode completely when the preview is already
+     * upright and matches the picture's aspect ratio (e.g. 4:3 GFX100S II shots).
      */
     private fun upright(
         head: ByteArray,
         info: FujiPtp.ObjectInfo?,
         previews: List<ByteArray> = FujiPtp.embeddedJpegs(head),
     ): ByteArray? {
-        val preview = previews
-            .mapNotNull { decodeBounded(it, PREVIEW_SIDE) }
-            .maxByOrNull { it.width } ?: return null
+        var bestBytes: ByteArray? = null
+        var bestW = 0
+        var bestH = 0
+        for (candidate in previews) {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(candidate, 0, candidate.size, bounds)
+            if (bounds.outWidth > bestW && bounds.outHeight > 0) {
+                bestBytes = candidate
+                bestW = bounds.outWidth
+                bestH = bounds.outHeight
+            }
+        }
+        val chosen = bestBytes ?: return null
+        val degrees = runCatching {
+            androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(head)).rotationDegrees
+        }.getOrDefault(0)
+        // Zero-decode fast path: upright, bounded, and matching aspect ratio (no black bars to crop).
+        if (!CameraWifiPlan.needsBitmapTransform(bestW, bestH, info?.width ?: 0, info?.height ?: 0, degrees, PREVIEW_SIDE)) {
+            return chosen
+        }
+        val preview = decodeBounded(chosen, PREVIEW_SIDE) ?: return null
         var crop = android.graphics.Rect(0, 0, preview.width, preview.height)
         // A raw's JPEG has no bars to cut: [info] is null for it.
         if (info != null && info.width > 0 && info.height > 0) {
@@ -1221,9 +1426,6 @@ object CameraPhotos {
                 crop = android.graphics.Rect((preview.width - w) / 2, 0, (preview.width + w) / 2, preview.height)
             }
         }
-        val degrees = runCatching {
-            androidx.exifinterface.media.ExifInterface(java.io.ByteArrayInputStream(head)).rotationDegrees
-        }.getOrDefault(0)
         val turned = android.graphics.Bitmap.createBitmap(
             preview, crop.left, crop.top, crop.width(), crop.height(),
             android.graphics.Matrix().apply { setRotate(degrees.toFloat()) }, true,
@@ -1559,16 +1761,20 @@ object CameraPhotos {
     private const val PREVIEW = 1
     private const val IMPORT = 2
 
-    private const val JOIN_TIMEOUT_MS = 60_000
-    private const val SAVED_JOIN_TIMEOUT_MS = 60_000
+    private const val PRIMARY_JOIN_TIMEOUT_MS = 40_000
+    private const val FALLBACK_JOIN_TIMEOUT_MS = 35_000
+    private const val SAVED_JOIN_TIMEOUT_MS = 40_000
     private const val CONNECT_WINDOW_MS = 30_000L
-    private const val REST_MS = 10_000L
+    private const val REST_MS = 20_000L
     private const val HELD_REST_MS = 90_000L
     private const val LISTING_FILE = "camera-listing.json"
     private const val SYNCS_FILE = "camera-syncs.json"
     private const val SYNCS_KEPT = 3
     private const val THUMBNAIL_HEAD = 128 * 1024
+    private const val PREFETCH_COUNT = 16
     private const val PREVIEWS_DIR = "camera-previews"
+    private const val RAW_TILES_DIR = "camera-raw-tiles"
+    private const val RAW_TILE_WAIT_PREFIX = "raw-tile|"
     private const val OLD_PREVIEWS_DIR = "camera-thumbs"
     private const val PREVIEW_QUALITY = 88
     /** A tile's preview made from a copy on the phone: as large as the camera's own small one. */

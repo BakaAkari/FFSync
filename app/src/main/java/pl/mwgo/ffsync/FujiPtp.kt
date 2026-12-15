@@ -1,5 +1,6 @@
 package pl.mwgo.ffsync
 
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.IOException
@@ -16,7 +17,7 @@ import java.nio.ByteOrder
  */
 class FujiPtp private constructor(private val socket: Socket) {
 
-    private val input = DataInputStream(socket.getInputStream())
+    private val input = DataInputStream(BufferedInputStream(socket.getInputStream(), INPUT_BUFFER))
     private val output: OutputStream = socket.getOutputStream()
     private var transaction = 1
 
@@ -234,6 +235,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val CHUNK = 0x100000
         /** Asked for before connecting: the window the SYN offers is fixed then, see [prepare]. */
         const val RECEIVE_BUFFER = 1024 * 1024
+        private const val INPUT_BUFFER = 64 * 1024
 
         private const val HEADER = 12
         private const val ALIGNMENT = 512L
@@ -254,36 +256,51 @@ class FujiPtp private constructor(private val socket: Socket) {
         /**
          * Connects, introduces this phone by [name] (the name the camera was
          * paired with, or it answers busy) and opens session 1.
+         *
+         * Any failure after TCP connect MUST close the socket immediately:
+         * Fujifilm cameras only serve one PTP client at a time, so a leaked
+         * socket blocks every subsequent retry until the session window expires.
          */
-        fun open(name: String, bind: (Socket) -> Unit, timeoutMs: Int = 7_000): FujiPtp {
+        fun open(name: String, bind: (Socket) -> Unit, timeoutMs: Int = 7_000): FujiPtp =
+            open(HOST, PORT, name, bind, timeoutMs)
+
+        internal fun open(
+            host: String,
+            port: Int,
+            name: String,
+            bind: (Socket) -> Unit,
+            timeoutMs: Int = 7_000,
+        ): FujiPtp {
             val socket = Socket()
             try {
                 prepare(socket, bind)
-                socket.connect(InetSocketAddress(HOST, PORT), 5_000)
-            } catch (error: IOException) {
+                socket.connect(InetSocketAddress(host, port), minOf(5_000, timeoutMs))
+                socket.soTimeout = timeoutMs
+                val stream = DataInputStream(socket.getInputStream())
+                socket.getOutputStream().apply { write(initPacket(name)); flush() }
+                val length = Integer.reverseBytes(stream.readInt())
+                if (length < 8 || length > 64 * 1024) {
+                    throw PtpException("Unexpected init packet length $length")
+                }
+                val reply = ByteArray(length - 4).also { stream.readFully(it) }
+                val type = le(reply).int
+                if (type == INIT_FAIL) {
+                    val reason = if (reply.size >= 8) le(reply).apply { position(4) }.int else 0
+                    throw PtpException("The camera refused the connection (0x%X)".format(reason), reason)
+                }
+                val ptp = FujiPtp(socket)
+                // Fuji needs a moment between the init and the session.
+                Thread.sleep(50)
+                val session = ptp.transact(OC_OPEN_SESSION, 1)
+                if (session.code != RC_OK && session.code != RC_SESSION_OPEN) {
+                    ptp.close()
+                    throw PtpException("OpenSession answered 0x%04X".format(session.code), session.code)
+                }
+                return ptp
+            } catch (error: Throwable) {
                 runCatching { socket.close() }
                 throw error
             }
-            socket.soTimeout = timeoutMs
-            val stream = DataInputStream(socket.getInputStream())
-            socket.getOutputStream().apply { write(initPacket(name)); flush() }
-            val length = Integer.reverseBytes(stream.readInt())
-            val reply = ByteArray(length - 4).also { stream.readFully(it) }
-            val type = le(reply).int
-            if (type == INIT_FAIL) {
-                val reason = if (reply.size >= 8) le(reply).apply { position(4) }.int else 0
-                socket.close()
-                throw PtpException("The camera refused the connection (0x%X)".format(reason), reason)
-            }
-            val ptp = FujiPtp(socket)
-            // Fuji needs a moment between the init and the session.
-            Thread.sleep(50)
-            val session = ptp.transact(OC_OPEN_SESSION, 1)
-            if (session.code != RC_OK && session.code != RC_SESSION_OPEN) {
-                ptp.close()
-                throw PtpException("OpenSession answered 0x%04X".format(session.code), session.code)
-            }
-            return ptp
         }
 
         /** A session over [socket], connected and introduced already: for a camera played by a test. */
@@ -369,6 +386,38 @@ class FujiPtp private constructor(private val socket: Socket) {
                 }
                 at++
             }
+            return null
+        }
+
+        /**
+         * Reads only the head of the embedded JPEG inside a RAF (up to [headSize]
+         * bytes, usually a single 128 KiB read from offset 0) for fast grid tiles
+         * on RAW-only shots, avoiding downloading a multi-megabyte full preview.
+         *
+         * Returns the JPEG head slice when it contains at least one complete
+         * embedded EXIF thumbnail (or the whole embedded JPEG if smaller than
+         * [headSize]); returns null when the caller should fall back to [rafJpeg].
+         */
+        fun rafThumbnailHead(headSize: Int, read: (Long, Int) -> ByteArray): ByteArray? {
+            val readSize = maxOf(headSize, RAF_HEADER)
+            val head = read(0, readSize)
+            if (!isRaf(head)) return null
+            val (offset, length) = rafJpegRange(head) ?: return null
+            // Fast path: if the embedded JPEG starts inside the initial head read and its EXIF
+            // thumbnail is already complete within those bytes, avoid a second PTP read altogether.
+            if (offset < head.size && isJpegStart(head, offset.toInt())) {
+                val end = minOf(head.size.toLong(), offset + length).toInt()
+                val slice = head.copyOfRange(offset.toInt(), end)
+                if (embeddedJpegs(slice).isNotEmpty() || embeddedJpeg(slice) != null) return slice
+                if (end.toLong() == offset + length) return null
+            }
+            val want = minOf(length, readSize)
+            val start = offset and -ALIGNMENT
+            val delta = (offset - start).toInt()
+            val piece = read(start, delta + want)
+            if (piece.size <= delta || !isJpegStart(piece, delta)) return null
+            val jpegHead = piece.copyOfRange(delta, minOf(piece.size, delta + want))
+            if (embeddedJpegs(jpegHead).isNotEmpty() || embeddedJpeg(jpegHead) != null) return jpegHead
             return null
         }
 

@@ -113,7 +113,7 @@
     <string name="photos_join_failed">Could not join the camera\'s Wi-Fi</string>
     <string name="photos_session_failed">The camera did not answer: %1$s</string>
     <string name="photos_step_wifi">Starting the camera\'s Wi-Fi…</string>
-    <string name="photos_step_join">Joining the camera\'s Wi-Fi…</string>
+    <string name="photos_step_join">Joining camera Wi-Fi (tap Connect if prompted)…</string>
     <string name="photos_step_accept">Accept the connection on the camera…</string>
     <string name="photos_step_list">Reading the camera\'s photos…</string>
     <string name="photos_step_delete_count">Deleting the photos thrown away… %1$d of %2$d</string>

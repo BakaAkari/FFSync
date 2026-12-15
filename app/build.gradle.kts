@@ -34,8 +34,8 @@ android {
         applicationId = "io.github.bakaakari.ffsync"
         minSdk = 28
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.5.3-gfx"
+        versionCode = 9
+        versionName = "0.5.4-gfx"
     }
 
     buildFeatures {

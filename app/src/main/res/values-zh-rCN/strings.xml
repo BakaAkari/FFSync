@@ -109,7 +109,7 @@
     <string name="photos_join_failed">无法加入相机的 Wi-Fi</string>
     <string name="photos_session_failed">相机未响应：%1$s</string>
     <string name="photos_step_wifi">正在开启相机的 Wi-Fi…</string>
-    <string name="photos_step_join">正在加入相机的 Wi-Fi…</string>
+    <string name="photos_step_join">正在连接相机 Wi-Fi（若弹出系统提示请点连接）…</string>
     <string name="photos_step_accept">请在相机上接受连接…</string>
     <string name="photos_step_list">正在读取相机中的照片…</string>
     <string name="photos_step_delete_count">正在删除已丢弃的照片… %1$d / %2$d</string>

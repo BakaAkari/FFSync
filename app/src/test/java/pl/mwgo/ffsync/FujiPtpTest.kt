@@ -149,6 +149,71 @@ class FujiPtpTest {
     }
 
     @Test
+    fun `raf thumbnail head reads only one head chunk for a multi-megabyte raw`() {
+        // Simulate a 2 MiB embedded JPEG starting at offset 200 inside a RAF, with an EXIF thumbnail in its header.
+        val bigJpeg = JPEG.copyOf(JPEG.size - 2) + ByteArray(512 * 1024) { 0x22 } + bytes(0xFF, 0xD9)
+        val raf = ByteArray(200 + bigJpeg.size + 64) { 0x11 }
+        val header = ByteBuffer.wrap(raf).order(ByteOrder.BIG_ENDIAN)
+        "FUJIFILMCCD-RAW 0201FF383501GFX100S II".toByteArray().copyInto(raf)
+        raf.fill(0, 39, 84)
+        header.putInt(84, 200).putInt(88, bigJpeg.size)
+        bigJpeg.copyInto(raf, 200)
+
+        val reads = mutableListOf<Pair<Long, Int>>()
+        val jpegHead = FujiPtp.rafThumbnailHead(128 * 1024) { offset, size ->
+            reads += offset to size
+            raf.copyOfRange(offset.toInt(), minOf(raf.size, offset.toInt() + size))
+        }
+        assertEquals(1, reads.size)
+        assertEquals(0L to 128 * 1024, reads.single())
+        assertTrue(jpegHead != null && FujiPtp.embeddedJpeg(jpegHead) != null)
+    }
+
+    @Test
+    fun `raf thumbnail head returns null when embedded jpeg has no exif thumbnail`() {
+        val plainJpeg = bytes(0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0x34, 0xFF, 0xD9)
+        val raf = ByteArray(200 + plainJpeg.size) { 0x11 }
+        val header = ByteBuffer.wrap(raf).order(ByteOrder.BIG_ENDIAN)
+        "FUJIFILMCCD-RAW 0201FF383501GFX100S II".toByteArray().copyInto(raf)
+        raf.fill(0, 39, 84)
+        header.putInt(84, 200).putInt(88, plainJpeg.size)
+        plainJpeg.copyInto(raf, 200)
+
+        val head = FujiPtp.rafThumbnailHead(1024) { offset, size ->
+            raf.copyOfRange(offset.toInt(), minOf(raf.size, offset.toInt() + size))
+        }
+        assertNull(head)
+    }
+
+    @Test
+    fun `open closes its socket when init read times out`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            var clientSocket: Socket? = null
+            val silentServer = Thread {
+                runCatching {
+                    server.accept().use { accepted ->
+                        // Hold connection open silently until client closes on timeout.
+                        accepted.soTimeout = 2_000
+                        runCatching { accepted.getInputStream().readBytes() }
+                    }
+                }
+            }.apply { start() }
+            val error = runCatching {
+                FujiPtp.open(
+                    host = server.inetAddress.hostAddress!!,
+                    port = server.localPort,
+                    name = "Pixel",
+                    bind = { clientSocket = it },
+                    timeoutMs = 200,
+                )
+            }.exceptionOrNull()
+            assertTrue("expected SocketTimeoutException, got $error", error is java.net.SocketTimeoutException)
+            assertTrue("timed-out socket must be closed immediately", clientSocket?.isClosed == true)
+            silentServer.join(2_000)
+        }
+    }
+
+    @Test
     fun `the socket is bound and its buffer set before it connects`() {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
             Socket().use { socket ->
