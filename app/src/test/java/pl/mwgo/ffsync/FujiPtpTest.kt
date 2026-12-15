@@ -481,6 +481,101 @@ class FujiPtpTest {
         }
     }
 
+    // region Dual-slot and search-mode helpers
+
+    @Test
+    fun `peerSlots maps Fujifilm DualSlotStatus 0 through 7 accurately`() {
+        assertEquals(emptyList<Int>(), FujiPtp.peerSlots(0))
+        assertEquals(listOf(2), FujiPtp.peerSlots(1))
+        assertEquals(listOf(1), FujiPtp.peerSlots(2))
+        assertEquals(listOf(4), FujiPtp.peerSlots(3))
+        assertEquals(listOf(3), FujiPtp.peerSlots(4))
+        assertEquals(listOf(6, 7), FujiPtp.peerSlots(5))
+        assertEquals(listOf(5, 7), FujiPtp.peerSlots(6))
+        assertEquals(listOf(5, 6), FujiPtp.peerSlots(7))
+        assertEquals(emptyList<Int>(), FujiPtp.peerSlots(-1))
+        assertEquals(emptyList<Int>(), FujiPtp.peerSlots(8))
+    }
+
+    @Test
+    fun `searchFilterCount and hexPreview summarize raw PTP payloads`() {
+        assertEquals(0, FujiPtp.searchFilterCount(null))
+        assertEquals(0, FujiPtp.searchFilterCount(ByteArray(2)))
+        assertEquals(0, FujiPtp.searchFilterCount(le(4).putInt(0).array()))
+        assertEquals(3, FujiPtp.searchFilterCount(le(8).putInt(3).putInt(0xD601).array()))
+        assertEquals("empty", FujiPtp.hexPreview(ByteArray(0)))
+        assertEquals("01 02 03", FujiPtp.hexPreview(byteArrayOf(1, 2, 3), maxBytes = 4))
+        assertEquals("01 02 ...", FujiPtp.hexPreview(byteArrayOf(1, 2, 3), maxBytes = 2))
+    }
+
+    @Test
+    fun `getDualSlotStatus retries RC_BUSY and parses uint8 slot status`() {
+        var calls = 0
+        FakeCamera { _, _ ->
+            if (++calls < 3) FujiPtp.RC_BUSY to null else FujiPtp.RC_OK to byteArrayOf(2)
+        }.use { camera ->
+            assertEquals(2, camera.ptp().use { it.getDualSlotStatus(maxRetries = 5, retryDelayMs = 1L) })
+            assertEquals(3, calls)
+            assertEquals(FujiPtp.OC_GET_DEVICE_PROP_VALUE to listOf(FujiPtp.DPC_DUAL_SLOT_STATUS), camera.asked.first())
+        }
+        FakeCamera { _, _ -> FujiPtp.RC_OPERATION_NOT_SUPPORTED to null }.use { camera ->
+            assertNull(camera.ptp().use { it.getDualSlotStatus(maxRetries = 3, retryDelayMs = 1L) })
+            assertEquals(1, camera.asked.size)
+        }
+    }
+
+    @Test
+    fun `setDualSlotStatus writes uint8 payload and retries RC_BUSY`() {
+        var calls = 0
+        FakeCamera(expectOutData = setOf(FujiPtp.OC_SET_DEVICE_PROP_VALUE)) { _, _ ->
+            if (++calls == 1) FujiPtp.RC_BUSY to null else FujiPtp.RC_OK to null
+        }.use { camera ->
+            assertTrue(camera.ptp().use { it.setDualSlotStatus(2, maxRetries = 4, retryDelayMs = 1L) })
+            assertEquals(2, calls)
+            assertEquals(FujiPtp.OC_SET_DEVICE_PROP_VALUE to listOf(FujiPtp.DPC_DUAL_SLOT_STATUS), camera.asked[0])
+            assertArrayEquals(byteArrayOf(2), camera.receivedData[0])
+            assertArrayEquals(byteArrayOf(2), camera.receivedData[1])
+        }
+    }
+
+    @Test
+    fun `resetSearchMode sends 4 zero bytes to 0x9051 and getSearchMode reads 0x9052`() {
+        val activeFilter = le(4).putInt(1).array()
+        FakeCamera(expectOutData = setOf(FujiPtp.OC_FUJI_SET_SEARCH_MODE)) { code, _ ->
+            when (code) {
+                FujiPtp.OC_FUJI_GET_SEARCH_MODE -> FujiPtp.RC_OK to activeFilter
+                FujiPtp.OC_FUJI_SET_SEARCH_MODE -> FujiPtp.RC_OK to null
+                else -> FujiPtp.RC_OPERATION_NOT_SUPPORTED to null
+            }
+        }.use { camera ->
+            camera.ptp().use { ptp ->
+                assertArrayEquals(activeFilter, ptp.getSearchMode())
+                assertTrue(ptp.resetSearchMode())
+            }
+            assertEquals(FujiPtp.OC_FUJI_GET_SEARCH_MODE to emptyList<Int>(), camera.asked[0])
+            assertEquals(FujiPtp.OC_FUJI_SET_SEARCH_MODE to emptyList<Int>(), camera.asked[1])
+            assertArrayEquals(ByteArray(4), camera.receivedData.single())
+        }
+    }
+
+    @Test
+    fun `storageIds and standardObjectHandles parse standard PTP arrays`() {
+        FakeCamera { code, _ ->
+            when (code) {
+                FujiPtp.OC_GET_STORAGE_IDS -> FujiPtp.RC_OK to le(12).putInt(2).putInt(0x10000001).putInt(0x20000001).array()
+                FujiPtp.OC_GET_OBJECT_HANDLES -> FujiPtp.RC_OK to le(12).putInt(2).putInt(10).putInt(20).array()
+                else -> FujiPtp.RC_OPERATION_NOT_SUPPORTED to null
+            }
+        }.use { camera ->
+            camera.ptp().use { ptp ->
+                assertEquals(listOf(0x10000001, 0x20000001), ptp.storageIds())
+                assertEquals(listOf(10, 20), ptp.standardObjectHandles())
+            }
+        }
+    }
+
+    // endregion
+
     /**
      * A camera on the loopback answering each operation as [answer] says: a
      * response code and the data, if any. [hangUp] closes the connection at
@@ -488,10 +583,12 @@ class FujiPtpTest {
      */
     private class FakeCamera(
         private val hangUp: Boolean = false,
+        private val expectOutData: Set<Int> = emptySet(),
         private val answer: (code: Int, params: List<Int>) -> Pair<Int, ByteArray?>,
     ) : AutoCloseable {
         private val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val asked: MutableList<Pair<Int, List<Int>>> = java.util.concurrent.CopyOnWriteArrayList()
+        val receivedData: MutableList<ByteArray> = java.util.concurrent.CopyOnWriteArrayList()
         private val thread = Thread {
             runCatching {
                 server.accept().use { socket ->
@@ -504,6 +601,11 @@ class FujiPtpTest {
                         val code = body.short.toInt() and 0xFFFF
                         val id = body.int
                         val params = List(body.remaining() / 4) { body.int }
+                        if (code in expectOutData) {
+                            val dataLen = Integer.reverseBytes(input.readInt())
+                            val dataBody = ByteArray(dataLen - 4).also { input.readFully(it) }
+                            receivedData += dataBody.copyOfRange(8, dataBody.size)
+                        }
                         asked += code to params
                         if (hangUp) return@use
                         val (response, data) = answer(code, params)

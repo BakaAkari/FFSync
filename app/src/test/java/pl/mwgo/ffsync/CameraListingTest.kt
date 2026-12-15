@@ -101,6 +101,58 @@ class CameraListingTest {
 
     // endregion
 
+    // region Dual-slot selection, deduplication, and slotted cache
+
+    @Test
+    fun choosePrimarySlotPrefersMostHandlesAndBreaksTiesForInitialSlot() {
+        assertEquals(2, CameraListing.choosePrimarySlot(mapOf(1 to 1, 2 to 180), initialSlot = 1))
+        assertEquals(1, CameraListing.choosePrimarySlot(mapOf(1 to 50, 2 to 50), initialSlot = 1))
+        assertEquals(2, CameraListing.choosePrimarySlot(mapOf(1 to 50, 2 to 50), initialSlot = 2))
+        assertEquals(0, CameraListing.choosePrimarySlot(emptyMap(), initialSlot = 0))
+    }
+
+    @Test
+    fun orderSlotsForListingPlacesPrimaryFirstAndSkipsEmptySlots() {
+        val ordered = CameraListing.orderSlotsForListing(
+            mapOf(1 to listOf(1, 2), 2 to emptyList(), 3 to listOf(10, 11, 12)),
+            primarySlot = 3,
+        )
+        assertEquals(listOf(3 to listOf(10, 11, 12), 1 to listOf(1, 2)), ordered)
+    }
+
+    @Test
+    fun deduplicateAcrossSlotsKeepsPreferredSlotInBackupMode() {
+        val slot1Copy = info(2, "DSCF4023.JPG").copy(slot = 1, captureDate = "20261215T120000")
+        val slot2Copy = info(99, "dscf4023.jpg").copy(slot = 2, captureDate = "20261215T120000")
+        val slot2Only = info(100, "DSCF4024.JPG").copy(slot = 2, captureDate = "20261215T120100")
+        val noDate1 = info(5, "UNKNOWN.JPG").copy(slot = 1, captureDate = "")
+        val noDate2 = info(5, "UNKNOWN.JPG").copy(slot = 2, captureDate = "")
+
+        val deduped = CameraListing.deduplicateAcrossSlots(
+            listOf(slot1Copy, slot2Copy, slot2Only, noDate1, noDate2),
+            preferredSlot = 2,
+        )
+        assertEquals(listOf(slot2Copy, slot2Only, noDate2, noDate1), deduped)
+    }
+
+    @Test
+    fun slottedCacheDistinguishesIdenticalHandlesOnDifferentSlotsAndReadsLegacyJson() {
+        val slot1 = info(2, "DSCF0002.JPG").copy(slot = 1)
+        val slot2 = info(2, "DSCF4023.JPG").copy(slot = 2)
+        val encoded = CameraListing.encode("AA:BB", listOf(slot1, slot2))
+        val decoded = CameraListing.decodeSlotted(encoded, "AA:BB")
+        assertEquals(slot1, decoded[CameraListing.SlotHandle(1, 2)])
+        assertEquals(slot2, decoded[CameraListing.SlotHandle(2, 2)])
+        assertFalse(CameraListing.sameObject(slot1, slot1.copy(slot = 0)))
+
+        // Legacy 7-element JSON (pre-v0.5.9) decodes cleanly with slot = 0.
+        val legacyJson = """{"address":"AA:BB","objects":[[2,14337,1002,7728,5152,"DSCF0002.JPG","20261120T100002"]]}"""
+        val legacyDecoded = CameraListing.decodeSlotted(legacyJson, "AA:BB")
+        assertEquals(0, legacyDecoded[CameraListing.SlotHandle(0, 2)]?.slot)
+    }
+
+    // endregion
+
     // region Raw and JPEG of one shot
 
     private fun photo(name: String, taken: Long, handle: Int? = 1, key: String = "AA|$taken|$name") =

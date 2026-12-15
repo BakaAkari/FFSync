@@ -30,7 +30,7 @@ import java.util.Locale
 object CameraPhotos {
 
     /** A picture on the camera, in this phone's gallery, or both. */
-    data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?, val size: Long = 0) {
+    data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?, val size: Long = 0, val slot: Int = 0) {
         val isVideo: Boolean get() = FujiPtp.isVideoName(filename)
         val isRaw: Boolean get() = FujiPtp.isRawName(filename)
         /** A copy saved by the editor, see [addEdit]. */
@@ -136,6 +136,8 @@ object CameraPhotos {
     @Volatile private var connectStartMs = 0L
     @Volatile private var wifiJoinedAtMs = 0L
     @Volatile private var cameraPhotos: List<FujiPtp.ObjectInfo> = emptyList()
+    /** Active SD card slot (0xD244) on multi-slot bodies; 0 on single-slot bodies. */
+    @Volatile private var activeSlot: Int = 0
     /** Told by the camera in this session that it deletes nothing: not asked again until the next. */
     @Volatile private var deleteRefused = false
     /** Per-session fast GetThumb (0x100A) diagnostics & circuit-breaker counters. */
@@ -498,6 +500,7 @@ object CameraPhotos {
         val ptpOpenMs = android.os.SystemClock.elapsedRealtime() - openStartMs
         Diagnostics.note("Camera session open in ${ptpOpenMs}ms")
         ptp = session
+        activeSlot = 0
         deleteRefused = false
         fastThumbLogged = false
         fastThumbSuccess = 0
@@ -574,55 +577,178 @@ object CameraPhotos {
 
     private class BackfillState(
         val address: String,
-        val handles: List<Int>,
-        val answered: LinkedHashMap<Int, FujiPtp.ObjectInfo>,
-        val remaining: ArrayDeque<Int>,
+        val primarySlot: Int,
+        val handles: List<CameraListing.SlotHandle>,
+        val answered: LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>,
+        val remaining: ArrayDeque<CameraListing.SlotHandle>,
         val reader: CameraListing.Reader,
         val startedAtMs: Long,
     )
+
+    /**
+     * Ensures [targetSlot] is active on multi-slot cameras (0x1016 0xD244)
+     * before any handle-specific PTP call. Zero overhead when already active
+     * or on single-slot cameras ([targetSlot] == 0).
+     */
+    private fun ensureSlot(session: FujiPtp, targetSlot: Int, prime: Boolean = true): Boolean {
+        if (targetSlot == 0 || targetSlot == activeSlot) return true
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val ok = session.setDualSlotStatus(targetSlot)
+        val tookMs = android.os.SystemClock.elapsedRealtime() - startedAt
+        if (!ok) {
+            Diagnostics.note("Failed to switch card slot ${FujiPtp.slotLabel(activeSlot)} -> ${FujiPtp.slotLabel(targetSlot)} (${tookMs}ms)")
+            return false
+        }
+        activeSlot = targetSlot
+        Diagnostics.note("Switched card slot to ${FujiPtp.slotLabel(targetSlot)} in ${tookMs}ms")
+        if (prime) {
+            // Re-bind the camera's active handle index to the newly selected SD card slot.
+            session.transact(FujiPtp.OC_FUJI_EXTENSION_INFO, FujiPtp.LATEST)
+            session.transact(FujiPtp.OC_GET_DEVICE_PROP_VALUE, FujiPtp.DPC_OBJECT_COUNT)
+        }
+        return true
+    }
 
     private fun readHandleInfo(
         reader: CameraListing.Reader,
         session: FujiPtp,
         attempt: Int,
-        handle: Int,
+        target: CameraListing.SlotHandle,
     ): FujiPtp.ObjectInfo? {
         if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
+        if (!ensureSlot(session, target.slot)) return null
         return try {
-            reader.read(handle, session::objectInfoFast, session::objectInfo)
+            reader.read(
+                target.handle,
+                quick = { handle -> session.objectInfoFast(handle, target.slot) },
+                slow = { handle -> session.objectInfo(handle, target.slot) },
+            )
         } catch (error: FujiPtp.PtpException) {
-            Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
+            Log.w(Prefs.TAG, "No info for picture ${target.handle} on ${FujiPtp.slotLabel(target.slot)}: ${error.message}")
             null
         } catch (error: java.io.IOException) {
             // The connection is gone: no other picture would answer either.
             throw error
         } catch (error: Exception) {
-            Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
+            Log.w(Prefs.TAG, "No info for picture ${target.handle} on ${FujiPtp.slotLabel(target.slot)}: ${error.message}")
             null
         }
     }
 
-    private fun publishListing(context: Context, address: String, handles: List<Int>, answered: Map<Int, FujiPtp.ObjectInfo>) {
+    private fun publishListing(
+        context: Context,
+        address: String,
+        handles: List<CameraListing.SlotHandle>,
+        answered: Map<CameraListing.SlotHandle, FujiPtp.ObjectInfo>,
+        primarySlot: Int,
+    ) {
         val all = handles.mapNotNull { answered[it] }
         CameraListing.save(context, address, all)
+        val deduped = CameraListing.deduplicateAcrossSlots(all, primarySlot)
         val raws = Prefs(context).cameraRaw
-        cameraPhotos = all.filter { it.isJpeg || it.isVideo || raws && it.isRaw }
+        cameraPhotos = deduped.filter { it.isJpeg || it.isVideo || raws && it.isRaw }
+    }
+
+    /**
+     * Runs XApp's gallery preparation and handle enumeration on [slot],
+     * clearing any active camera-side search filter (0x9051) and logging full
+     * per-slot diagnostics. Falls back to standard PTP GetObjectHandles (0x1007)
+     * only if 0xD621 still yields <= 1 handle.
+     */
+    private fun querySlotHandles(session: FujiPtp, slot: Int): List<Int> {
+        if (!ensureSlot(session, slot, prime = false)) return emptyList()
+        val label = FujiPtp.slotLabel(slot)
+        // XApp's way into the gallery, as Fudge replays it; the camera builds the
+        // list the count and handles come from only after these.
+        val extInfo = session.transact(FujiPtp.OC_FUJI_EXTENSION_INFO, FujiPtp.LATEST)
+        if (extInfo.code == FujiPtp.RC_STORE_NOT_AVAILABLE) {
+            Diagnostics.note("Slot $label unavailable (0x2013)")
+            return emptyList()
+        }
+        session.transact(FujiPtp.OC_FUJI_EXTENSION_THUMB, FujiPtp.LATEST)
+        val searchDesc = session.transact(FujiPtp.OC_FUJI_IMPORT_FOLDERS)
+        val searchMode = session.getSearchMode()
+        val filterCount = FujiPtp.searchFilterCount(searchMode)
+        var filterReset = false
+        if (filterCount != 0) {
+            val resetOk = session.resetSearchMode()
+            filterReset = resetOk
+            Diagnostics.note(
+                "Slot $label had $filterCount active search filter(s) [${FujiPtp.hexPreview(searchMode!!, 16)}]; " +
+                    "0x9051 reset=${if (resetOk) "ok" else "failed"}",
+            )
+        }
+        val d22b = session.transact(FujiPtp.OC_GET_DEVICE_PROP_VALUE, FujiPtp.DPC_UNKNOWN_D22B)
+        val dates = session.transact(FujiPtp.OC_FUJI_IMPORT_DATES, 0, 30_000)
+        var count = session.getPropertyInt(FujiPtp.DPC_OBJECT_COUNT)
+        var raw = session.getProperty(FujiPtp.DPC_OBJECT_HANDLES)
+        var handles = FujiPtp.parseHandles(raw)
+        if (handles.size <= 1 && !filterReset) {
+            // Even when 0x9052 reports 0 or is unsupported, explicitly clear search filters
+            // once if the card appears to have <= 1 object, then re-read 0x9053/0xD620/0xD621.
+            if (session.resetSearchMode()) {
+                session.transact(FujiPtp.OC_FUJI_IMPORT_DATES, 0, 30_000)
+                val newCount = session.getPropertyInt(FujiPtp.DPC_OBJECT_COUNT)
+                val newRaw = session.getProperty(FujiPtp.DPC_OBJECT_HANDLES)
+                val newHandles = FujiPtp.parseHandles(newRaw)
+                if (newHandles.size > handles.size || newCount > count) {
+                    Diagnostics.note("Slot $label 0x9051 filter reset expanded list: $count->${newCount} (${handles.size}->${newHandles.size} handles)")
+                    count = newCount
+                    raw = newRaw
+                    handles = newHandles
+                }
+            }
+        }
+        if (handles.isEmpty() && count > 0) handles = (1..count).toList()
+        Diagnostics.note(
+            "Slot $label: count=$count, handles=${handles.size} (${raw.size} B), " +
+                "0x9054=0x%04X(${extInfo.data.size}B), 0x9050=${searchDesc.data.size}B, " +
+                "0x9052=${searchMode?.let { "${it.size}B[${FujiPtp.hexPreview(it, 16)}]" } ?: "n/a"}, " +
+                "0xD22B=[${FujiPtp.hexPreview(d22b.data, 8)}], 0x9053=${dates.data.size}B[${FujiPtp.hexPreview(dates.data, 20)}]"
+                    .format(extInfo.code),
+        )
+        if (handles.size <= 1) {
+            val storages = session.storageIds()
+            val numRes = session.transact(FujiPtp.OC_GET_NUM_OBJECTS, 0xFFFF_FFFF.toInt(), 0, 0)
+            var stdHandles = session.standardObjectHandles()
+            if (stdHandles.size <= handles.size && storages.isNotEmpty()) {
+                stdHandles = storages.flatMap { storageId -> session.standardObjectHandles(storageId) }.distinct()
+            }
+            Diagnostics.note(
+                "Slot $label fallback probe: storages=${storages.joinToString(",") { "0x%X".format(it) }.ifEmpty { "none" }}, " +
+                    "0x1006=0x%04X(${numRes.params.firstOrNull() ?: 0}), 0x1007=${stdHandles.size} handles"
+                        .format(numRes.code),
+            )
+            if (stdHandles.size > handles.size) {
+                Diagnostics.note("Slot $label using 0x1007 standard handles (${stdHandles.size} > ${handles.size})")
+                handles = stdHandles
+            }
+        }
+        return handles
     }
 
     private fun list(context: Context, session: FujiPtp, attempt: Int): BackfillState? {
         val listStartMs = android.os.SystemClock.elapsedRealtime()
-        // XApp's way into the gallery, as Fudge replays it; the camera builds the
-        // list the count and handles come from only after these.
-        session.transact(FujiPtp.OC_FUJI_EXTENSION_INFO, FujiPtp.LATEST)
-        session.transact(FujiPtp.OC_FUJI_EXTENSION_THUMB, FujiPtp.LATEST)
-        session.transact(FujiPtp.OC_FUJI_IMPORT_FOLDERS)
-        session.transact(FujiPtp.OC_GET_DEVICE_PROP_VALUE, FujiPtp.DPC_UNKNOWN_D22B)
-        session.transact(FujiPtp.OC_FUJI_IMPORT_DATES, 0, 30_000)
-        val count = session.getPropertyInt(FujiPtp.DPC_OBJECT_COUNT)
-        val raw = session.getProperty(FujiPtp.DPC_OBJECT_HANDLES)
-        var handles = FujiPtp.parseHandles(raw)
-        Diagnostics.note("Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
-        if (handles.isEmpty() && count > 0) handles = (1..count).toList()
+        val initialSlot = session.getDualSlotStatus() ?: 0
+        activeSlot = initialSlot
+        val peers = FujiPtp.peerSlots(initialSlot)
+        Diagnostics.note("Card slot status 0xD244=$initialSlot (${FujiPtp.slotLabel(initialSlot)}), peer slots=$peers")
+
+        val handlesBySlot = LinkedHashMap<Int, List<Int>>()
+        handlesBySlot[initialSlot] = querySlotHandles(session, initialSlot)
+        for (peer in peers) {
+            if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
+            handlesBySlot[peer] = querySlotHandles(session, peer)
+        }
+
+        val primarySlot = CameraListing.choosePrimarySlot(handlesBySlot.mapValues { it.value.size }, initialSlot)
+        val orderedSlots = CameraListing.orderSlotsForListing(handlesBySlot, primarySlot)
+        val allHandles = orderedSlots.flatMap { (slot, slotHandles) ->
+            slotHandles.map { handle -> CameraListing.SlotHandle(slot, handle) }
+        }
+        val slotSummary = handlesBySlot.entries.joinToString(", ") { (slot, list) -> "${FujiPtp.slotLabel(slot)}=${list.size}" }
+        Diagnostics.note("Camera total ${allHandles.size} handles ($slotSummary), primary=${FujiPtp.slotLabel(primarySlot)}")
+
         val prefs = Prefs(context)
         val address = prefs.cameraAddress
         val fastListEnabled = CameraWifiPlan.shouldUseFastList(
@@ -637,52 +763,92 @@ object CameraPhotos {
                 address,
             )
         }
-        val info = { handle: Int -> readHandleInfo(reader, session, attempt, handle) }
-        val cached = CameraListing.load(context, address)
-        val checked = CameraListing.probes(handles, cached).associateWith(info)
-        val known = if (CameraListing.trusted(checked, cached)) cached else emptyMap()
-        val unread = handles.filter { it !in known && it !in checked }
-        Log.i(Prefs.TAG, "Camera pictures known from the last look: ${handles.size - unread.size}, to ask about: ${unread.size}")
-        val read = LinkedHashMap<Int, FujiPtp.ObjectInfo>()
-        var remaining = emptyList<Int>()
-        if (!downloading && unread.size > CameraListing.INITIAL_LIST_BATCH) {
-            // Progressive newest-first listing: probe the two ends (newest end first) so we
-            // open the grid in ~1-2 s with the newest batch and backfill older handles below PREVIEW.
-            val lastHandle = unread.last()
-            val firstHandle = unread.first()
-            val lastInfo = info(lastHandle)?.also { read[lastHandle] = it }
-            val firstInfo = if (firstHandle != lastHandle) info(firstHandle)?.also { read[firstHandle] = it } else lastInfo
-            val ordered = CameraListing.orderNewestFirst(unread, firstInfo?.captureDate, lastInfo?.captureDate)
-            val (initialBatch, tail) = CameraListing.splitInitialBatch(ordered, CameraListing.INITIAL_LIST_BATCH)
-            initialBatch.forEachIndexed { index, handle ->
-                if (handle in read) return@forEachIndexed
-                if (index % LIST_PROGRESS_EVERY == 0) {
-                    val detail = context.getString(R.string.photos_step_list_count, read.size, initialBatch.size)
-                    main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
-                }
-                info(handle)?.let { read[handle] = it }
+
+        val cached = CameraListing.loadSlotted(context, address)
+        val known = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>()
+        val checked = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo?>()
+        val read = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>()
+        val primaryRemaining = mutableListOf<CameraListing.SlotHandle>()
+        val secondaryRemaining = mutableListOf<CameraListing.SlotHandle>()
+
+        // Read secondary slots before primarySlot so the session naturally ends on
+        // primarySlot without an extra 0xD244 switch before grid thumbnails start.
+        val readOrder = orderedSlots.filter { it.first != primarySlot } + orderedSlots.filter { it.first == primarySlot }
+        for ((slot, slotHandles) in readOrder) {
+            val cachedForSlot = cached.filterKeys { it.slot == slot }.mapKeys { it.key.handle }
+            val probeHandles = CameraListing.probes(slotHandles, cachedForSlot)
+            val checkedForSlot = probeHandles.associateWith { handle ->
+                readHandleInfo(reader, session, attempt, CameraListing.SlotHandle(slot, handle))
             }
-            remaining = tail.filter { it !in read }
-        } else {
-            // A full card takes minutes to read: each step forward is told, which also keeps the session from counting as stalled.
-            unread.forEachIndexed { index, handle ->
-                if (index % LIST_PROGRESS_EVERY == 0) {
-                    val detail = context.getString(R.string.photos_step_list_count, index, unread.size)
-                    main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+            checkedForSlot.forEach { (handle, item) -> checked[CameraListing.SlotHandle(slot, handle)] = item }
+            val trustedSlot = CameraListing.trusted(checkedForSlot, cachedForSlot)
+            if (trustedSlot) {
+                cachedForSlot.forEach { (handle, item) -> known[CameraListing.SlotHandle(slot, handle)] = item }
+            }
+            val unread = slotHandles.filter { handle ->
+                val sh = CameraListing.SlotHandle(slot, handle)
+                sh !in known && sh !in checked
+            }
+            Log.i(
+                Prefs.TAG,
+                "Slot ${FujiPtp.slotLabel(slot)}: known=${slotHandles.size - unread.size}, unread=${unread.size}",
+            )
+            if (unread.isEmpty()) continue
+            val batchLimit = when {
+                downloading -> Int.MAX_VALUE
+                slot == primarySlot -> CameraListing.INITIAL_LIST_BATCH
+                else -> CameraListing.SECONDARY_INITIAL_BATCH
+            }
+            if (unread.size > batchLimit) {
+                val lastHandle = unread.last()
+                val firstHandle = unread.first()
+                val lastSh = CameraListing.SlotHandle(slot, lastHandle)
+                val firstSh = CameraListing.SlotHandle(slot, firstHandle)
+                val lastInfo = readHandleInfo(reader, session, attempt, lastSh)?.also { read[lastSh] = it }
+                val firstInfo = if (firstHandle != lastHandle) {
+                    readHandleInfo(reader, session, attempt, firstSh)?.also { read[firstSh] = it }
+                } else {
+                    lastInfo
                 }
-                info(handle)?.let { read[handle] = it }
+                val ordered = CameraListing.orderNewestFirst(unread, firstInfo?.captureDate, lastInfo?.captureDate)
+                val (initialBatch, tail) = CameraListing.splitInitialBatch(ordered, batchLimit)
+                initialBatch.forEachIndexed { index, handle ->
+                    val sh = CameraListing.SlotHandle(slot, handle)
+                    if (sh in read) return@forEachIndexed
+                    if (index % LIST_PROGRESS_EVERY == 0) {
+                        val detail = context.getString(R.string.photos_step_list_count, read.size, initialBatch.size)
+                        main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+                    }
+                    readHandleInfo(reader, session, attempt, sh)?.let { read[sh] = it }
+                }
+                val tailHandles = tail.map { CameraListing.SlotHandle(slot, it) }.filter { it !in read }
+                if (slot == primarySlot) primaryRemaining += tailHandles else secondaryRemaining += tailHandles
+            } else {
+                unread.forEachIndexed { index, handle ->
+                    if (index % LIST_PROGRESS_EVERY == 0) {
+                        val detail = context.getString(R.string.photos_step_list_count, index, unread.size)
+                        main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+                    }
+                    val sh = CameraListing.SlotHandle(slot, handle)
+                    readHandleInfo(reader, session, attempt, sh)?.let { read[sh] = it }
+                }
             }
         }
+        // Keep primarySlot active so immediate grid GetThumb calls need zero slot switches.
+        if (primarySlot != 0 && activeSlot != primarySlot) {
+            ensureSlot(session, primarySlot)
+        }
+        val remaining = primaryRemaining + secondaryRemaining
         val listMs = android.os.SystemClock.elapsedRealtime() - listStartMs
         Diagnostics.note(
             "Initial list ready in ${listMs}ms (asked ${checked.size + read.size}, " +
                 "backfill ${remaining.size}): ${reader.summary()}",
         )
-        val answered = LinkedHashMap<Int, FujiPtp.ObjectInfo>(known.size + checked.size + read.size + remaining.size)
+        val answered = LinkedHashMap<CameraListing.SlotHandle, FujiPtp.ObjectInfo>(known.size + checked.size + read.size + remaining.size)
         answered.putAll(known)
-        checked.forEach { (handle, item) -> if (item != null) answered[handle] = item }
+        checked.forEach { (sh, item) -> if (item != null) answered[sh] = item }
         answered.putAll(read)
-        publishListing(context, address, handles, answered)
+        publishListing(context, address, allHandles, answered, primarySlot)
         Log.i(
             Prefs.TAG,
             "Camera JPEGs, raws and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
@@ -690,7 +856,7 @@ object CameraPhotos {
                 "newest ${cameraPhotos.maxByOrNull { it.captureDate }}",
         )
         if (remaining.isEmpty()) return null
-        return BackfillState(address, handles, answered, ArrayDeque(remaining), reader, listStartMs)
+        return BackfillState(address, primarySlot, allHandles, answered, ArrayDeque(remaining), reader, listStartMs)
     }
 
     /**
@@ -708,8 +874,8 @@ object CameraPhotos {
                     if (attempt != generation || ptp !== session) return@onWorker
                     // Yield immediately if visible tiles, a full-screen tap, or an import is waiting.
                     if (queried > 0 && worker.queue.isNotEmpty()) break
-                    val handle = state.remaining.removeFirst()
-                    readHandleInfo(state.reader, session, attempt, handle)?.let { state.answered[handle] = it }
+                    val target = state.remaining.removeFirst()
+                    readHandleInfo(state.reader, session, attempt, target)?.let { state.answered[target] = it }
                     queried++
                 }
             } catch (error: java.util.concurrent.CancellationException) {
@@ -722,7 +888,7 @@ object CameraPhotos {
             }
             if (attempt != generation || ptp !== session) return@onWorker
             if (queried > 0) {
-                publishListing(context, state.address, state.handles, state.answered)
+                publishListing(context, state.address, state.handles, state.answered, state.primarySlot)
                 adoptCopies(context)
                 remember(context)
                 main.post {
@@ -844,13 +1010,16 @@ object CameraPhotos {
         val trashed = history.toDelete()
         if (trashed.isEmpty()) return
         val address = Prefs(context).cameraAddress
-        val gone = cameraPhotos.filter { key(address, it) in trashed }
+        val gone = cameraPhotos.filter { key(address, it) in trashed }.sortedBy { it.slot }
         for ((index, info) in gone.withIndex()) {
             if (index % LIST_PROGRESS_EVERY == 0) {
                 val detail = context.getString(R.string.photos_step_delete_count, index, gone.size)
                 main.post { if (state is State.Busy) update(State.Busy(R.string.photos_step_list, detail)) }
             }
-            val code = runCatching { session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code }.getOrNull()
+            val code = runCatching {
+                if (!ensureSlot(session, info.slot)) return@runCatching null
+                session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code
+            }.getOrNull()
             Log.i(Prefs.TAG, "Deleted ${info.filename} on the camera, thrown away before: ${code?.let { "0x%04X".format(it) }}")
             if (code == FujiPtp.RC_OK) history.offCard(key(address, info))
             if (code == FujiPtp.RC_OPERATION_NOT_SUPPORTED) {
@@ -998,6 +1167,7 @@ object CameraPhotos {
         networkCallback = null
         network = null
         cameraPhotos = emptyList()
+        activeSlot = 0
         progress = null
         if (!dropped) letGo()
     }
@@ -1085,7 +1255,7 @@ object CameraPhotos {
         val listed = if (state is State.Ready) {
             cameraPhotos.map { info ->
                 val key = key(address, info)
-                Photo(key, info.handle, info.filename, taken(info.captureDate), store.uri(key), info.size)
+                Photo(key, info.handle, info.filename, taken(info.captureDate), store.uri(key), info.size, info.slot)
             }
         } else {
             remembered(context).map { it.copy(uri = store.uri(it.key)) }
@@ -1233,7 +1403,7 @@ object CameraPhotos {
         changed()
         val key = run.keys[run.next]
         val info = listed.getValue(key)
-        val photo = Photo(key, info.handle, info.filename, taken(info.captureDate), null)
+        val photo = Photo(key, info.handle, info.filename, taken(info.captureDate), null, info.size, info.slot)
         fetchOnWorker(app, photo, stoppable = true, priority = IMPORT, position = run.next to run.keys.size) { uri, retry ->
             if (batch !== run) return@fetchOnWorker
             if (retry) {
@@ -1363,12 +1533,16 @@ object CameraPhotos {
         // Remembered either way: not imported again, and off the card at the next session unless protected.
         History(app).trash(photo.key, photo.filename, photo.taken, kept, keepOnCard = !cardAllowed)
         if (cardAllowed && handle != null && state is State.Ready) {
-            cameraPhotos = cameraPhotos.filter { it.handle != handle }
+            cameraPhotos = cameraPhotos.filter { !(it.handle == handle && it.slot == photo.slot) }
             val issued = generation
             // Never in a later session: the same handle may name another picture there.
             if (!deleteRefused) onWorker {
                 if (issued != generation) return@onWorker
-                val answer = runCatching { ptp?.transact(FujiPtp.OC_DELETE_OBJECT, handle)?.code }
+                val answer = runCatching {
+                    val session = ptp ?: return@runCatching null
+                    if (!ensureSlot(session, photo.slot)) return@runCatching null
+                    session.transact(FujiPtp.OC_DELETE_OBJECT, handle).code
+                }
                 Log.i(Prefs.TAG, "Deleted ${photo.filename} on the camera: ${answer.getOrNull()?.let { "0x%04X".format(it) } ?: answer.exceptionOrNull()}")
                 if (answer.getOrNull() == FujiPtp.RC_OK) History(app).offCard(photo.key)
                 if (answer.getOrNull() == FujiPtp.RC_OPERATION_NOT_SUPPORTED) deleteRefused = true
@@ -1547,7 +1721,7 @@ object CameraPhotos {
             }
             // Pure PTP network I/O on the single socket thread; CPU decode/rotate/disk runs in parallel on previewProcessor.
             val raw = runCatching {
-                ptp?.takeIf { issued == generation }?.let { fetchRawPreview(it, handle, urgent) }
+                ptp?.takeIf { issued == generation }?.let { fetchRawPreview(it, handle, photo.slot, urgent) }
             }.onFailure { if (it is java.net.SocketTimeoutException) throw it }.getOrNull()
             previewProcessor.execute {
                 val bytes = raw?.let { processRawPreview(it) }
@@ -1677,7 +1851,8 @@ object CameraPhotos {
      * body refuses 0x100A; full-screen viewer requests ([urgent] = true) always fetch the
      * high-resolution 640×480 / full embedded RAF preview into [PREVIEWS_DIR].
      */
-    private fun fetchRawPreview(session: FujiPtp, handle: Int, urgent: Boolean): RawPreview? {
+    private fun fetchRawPreview(session: FujiPtp, handle: Int, slot: Int, urgent: Boolean): RawPreview? {
+        if (!ensureSlot(session, slot)) return null
         if (!urgent && (fastThumbSuccess > 0 || fastThumbFailures < FAST_THUMB_MAX_FAILURES)) {
             val startedAt = android.os.SystemClock.elapsedRealtime()
             val fast = session.thumb(handle)
@@ -1699,7 +1874,7 @@ object CameraPhotos {
         }
         // Not in the download's mode: the camera answers about half a second sooner. It serves
         // a file only once asked for its info, and leaves a read without it to time out.
-        val info = session.objectInfo(handle)
+        val info = session.objectInfo(handle, slot)
         if (info.isRaw) {
             if (!urgent) {
                 val head = FujiPtp.rafThumbnailHead(THUMBNAIL_HEAD) { offset, size -> session.partial(handle, offset, size) }
@@ -1856,7 +2031,7 @@ object CameraPhotos {
                 if (stoppable && stopping) throw java.util.concurrent.CancellationException("stopped")
                 // Its handle may name another picture in a later session.
                 if (issued != generation) throw java.io.IOException("session ended")
-                download(context, handle, stoppable, issued, position)
+                download(context, handle, photo.slot, stoppable, issued, position)
             }
             result.exceptionOrNull()?.let {
                 Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
@@ -1871,11 +2046,12 @@ object CameraPhotos {
      * across a dropped Wi-Fi, then whole into MediaStore. A partial file left
      * from before is carried on from its last 512 byte boundary.
      */
-    private fun download(context: Context, handle: Int, stoppable: Boolean, issued: Int, position: Pair<Int, Int>): Uri {
+    private fun download(context: Context, handle: Int, slot: Int, stoppable: Boolean, issued: Int, position: Pair<Int, Int>): Uri {
         val session = ptp ?: throw java.io.IOException("no session")
+        if (!ensureSlot(session, slot)) throw FujiPtp.PtpException("Could not switch to card slot $slot")
         session.setProperty16(FujiPtp.DPC_COMPRESS, 2)
         try {
-            val info = session.objectInfo(handle)
+            val info = session.objectInfo(handle, slot)
             val prefs = Prefs(context)
             val taken = taken(info.captureDate)
             val part = partFile(context, key(prefs.cameraAddress, info))

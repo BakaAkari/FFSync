@@ -36,6 +36,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         val height: Int,
         val filename: String,
         val captureDate: String,
+        val slot: Int = 0,
     ) {
         val isJpeg: Boolean get() = format == FORMAT_JPEG || filename.endsWith(".JPG", ignoreCase = true)
         val isVideo: Boolean get() = format == FORMAT_QUICKTIME || isVideoName(filename)
@@ -106,6 +107,10 @@ class FujiPtp private constructor(private val socket: Socket) {
         }
     }
 
+    fun setProperty8(property: Int, value: Int) {
+        call(OC_SET_DEVICE_PROP_VALUE, property, out = byteArrayOf((value and 0xFF).toByte()))
+    }
+
     fun setProperty16(property: Int, value: Int) {
         call(OC_SET_DEVICE_PROP_VALUE, property, out = le(2).putShort(value.toShort()).array())
     }
@@ -114,10 +119,68 @@ class FujiPtp private constructor(private val socket: Socket) {
         call(OC_SET_DEVICE_PROP_VALUE, property, out = value)
     }
 
+    /**
+     * Reads Fuji's DualSlotStatus (0xD244, UINT8): 0 on single-slot bodies,
+     * 1/2 for dual SD slots, 3/4 for dual-slot pair, 5/6/7 for triple-slot.
+     * Returns null when the camera does not support 0xD244.
+     */
+    fun getDualSlotStatus(maxRetries: Int = 5, retryDelayMs: Long = 100L): Int? {
+        repeat(maxRetries.coerceAtLeast(1)) { attempt ->
+            val response = transact(OC_GET_DEVICE_PROP_VALUE, DPC_DUAL_SLOT_STATUS)
+            if (response.code == RC_OK && response.data.isNotEmpty()) {
+                return response.data[0].toInt() and 0xFF
+            }
+            if (response.code != RC_BUSY) return null
+            if (attempt + 1 < maxRetries && retryDelayMs > 0) Thread.sleep(retryDelayMs)
+        }
+        return null
+    }
+
+    /**
+     * Switches the active SD card slot via 0x1016 0xD244 (UINT8), retrying on
+     * RC_BUSY (0x2019) just like XApp's ImportImageModel.setCardSlotStatus.
+     */
+    fun setDualSlotStatus(status: Int, maxRetries: Int = 6, retryDelayMs: Long = 150L): Boolean {
+        val payload = byteArrayOf((status and 0xFF).toByte())
+        repeat(maxRetries.coerceAtLeast(1)) { attempt ->
+            val response = transact(OC_SET_DEVICE_PROP_VALUE, DPC_DUAL_SLOT_STATUS, out = payload)
+            if (response.code == RC_OK) return true
+            if (response.code != RC_BUSY) return false
+            if (attempt + 1 < maxRetries && retryDelayMs > 0) Thread.sleep(retryDelayMs)
+        }
+        return false
+    }
+
+    /** Reads the camera's active search/filter criteria (0x9052 GetSearchModeAll), or null if unsupported. */
+    fun getSearchMode(): ByteArray? {
+        val response = transact(OC_FUJI_GET_SEARCH_MODE)
+        return if (response.code == RC_OK) response.data else null
+    }
+
+    /**
+     * Clears all camera-side image filters via 0x9051 SetSearchModeAll with a
+     * 4-byte uint32 count = 0 payload (matches libFTLPTPIP.so FTL_PTP_SetSearchModeAll).
+     */
+    fun resetSearchMode(): Boolean =
+        transact(OC_FUJI_SET_SEARCH_MODE, out = ByteArray(4)).code == RC_OK
+
+    /** Standard PTP GetStorageIDs (0x1004); empty when unsupported. */
+    fun storageIds(): List<Int> {
+        val response = transact(OC_GET_STORAGE_IDS)
+        return if (response.code == RC_OK) parseHandles(response.data) else emptyList()
+    }
+
+    /** Standard PTP GetObjectHandles (0x1007) fallback; empty when unsupported. */
+    fun standardObjectHandles(storageId: Int = 0xFFFF_FFFF.toInt()): List<Int> {
+        val response = transact(OC_GET_OBJECT_HANDLES, storageId, 0, 0)
+        return if (response.code == RC_OK) parseHandles(response.data) else emptyList()
+    }
+
     /** Property changes since the last call, as code to value. */
     fun events(): Map<Int, Int> = parseEvents(getProperty(DPC_EVENTS))
 
-    fun objectInfo(handle: Int): ObjectInfo = parseObjectInfo(handle, call(OC_GET_OBJECT_INFO, handle).data)
+    fun objectInfo(handle: Int, slot: Int = 0): ObjectInfo =
+        parseObjectInfo(handle, call(OC_GET_OBJECT_INFO, handle).data, slot)
 
     /**
      * Camera-generated thumbnail via standard PTP GetThumb (0x100A), matching
@@ -140,7 +203,7 @@ class FujiPtp private constructor(private val socket: Socket) {
      * camera that cannot is found out in one round trip. No width and height:
      * nothing that reads a file trusts the listing's, it asks [objectInfo] again.
      */
-    fun objectInfoFast(handle: Int): ObjectInfo? {
+    fun objectInfoFast(handle: Int, slot: Int = 0): ObjectInfo? {
         val date = transact(OC_GET_OBJECT_PROP_VALUE, handle, OPC_DATE_CREATED)
         if (date.code != RC_OK) return null
         val captureDate = parsePropString(date.data)
@@ -151,7 +214,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         if (filename.isBlank()) return null
         val size = transact(OC_GET_OBJECT_PROP_VALUE, handle, OPC_OBJECT_SIZE)
             .let { if (it.code == RC_OK) parsePropSize(it.data) else 0L }
-        return ObjectInfo(handle, inferFormat(filename), size, 0, 0, filename, captureDate)
+        return ObjectInfo(handle, inferFormat(filename), size, 0, 0, filename, captureDate, slot)
     }
 
 
@@ -185,6 +248,9 @@ class FujiPtp private constructor(private val socket: Socket) {
 
         const val OC_OPEN_SESSION = 0x1002
         const val OC_CLOSE_SESSION = 0x1003
+        const val OC_GET_STORAGE_IDS = 0x1004
+        const val OC_GET_NUM_OBJECTS = 0x1006
+        const val OC_GET_OBJECT_HANDLES = 0x1007
         const val OC_GET_OBJECT_INFO = 0x1008
         const val OC_GET_THUMB = 0x100A
         const val OC_DELETE_OBJECT = 0x100B
@@ -197,15 +263,20 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val OPC_OBJECT_FILE_NAME = 0xDC07
         const val OPC_DATE_CREATED = 0xDC08
         const val OC_FUJI_IMPORT_FOLDERS = 0x9050
+        const val OC_FUJI_SET_SEARCH_MODE = 0x9051
+        const val OC_FUJI_GET_SEARCH_MODE = 0x9052
         const val OC_FUJI_IMPORT_DATES = 0x9053
         const val OC_FUJI_EXTENSION_INFO = 0x9054
         const val OC_FUJI_EXTENSION_THUMB = 0x9055
         /** What the extension operations take for the newest picture. */
         const val LATEST = 0x10000001
         const val DPC_UNKNOWN_D22B = 0xD22B
+        /** Active SD card slot status on multi-slot bodies (UINT8: 0 single, 1/2 dual, 3/4 pair, 5/6/7 triple). */
+        const val DPC_DUAL_SLOT_STATUS = 0xD244
 
         const val RC_OK = 0x2001
         const val RC_OPERATION_NOT_SUPPORTED = 0x2005
+        const val RC_STORE_NOT_AVAILABLE = 0x2013
         const val RC_BUSY = 0x2019
         const val RC_SESSION_OPEN = 0x201E
 
@@ -227,6 +298,44 @@ class FujiPtp private constructor(private val socket: Socket) {
         /** Fuji's own code for its RAF raws; some bodies list them as undefined 0x3800, known then by name. */
         const val FORMAT_RAF = 0xB103
         const val FORMAT_UNDEFINED = 0x3800
+
+        /**
+         * Other selectable slot status codes belonging to the same multi-slot
+         * configuration as [slotStatus] (exact XApp ImportImageModel mapping):
+         * 1<->2 (dual SD), 3<->4 (dual pair), 5<->6<->7 (triple), 0 = single.
+         */
+        fun peerSlots(slotStatus: Int): List<Int> = when (slotStatus) {
+            1 -> listOf(2)
+            2 -> listOf(1)
+            3 -> listOf(4)
+            4 -> listOf(3)
+            5 -> listOf(6, 7)
+            6 -> listOf(5, 7)
+            7 -> listOf(5, 6)
+            else -> emptyList()
+        }
+
+        fun slotLabel(slotStatus: Int): String = when (slotStatus) {
+            0 -> "single"
+            1, 3, 5 -> "slot1($slotStatus)"
+            2, 4, 6 -> "slot2($slotStatus)"
+            7 -> "slot3(7)"
+            else -> "slot($slotStatus)"
+        }
+
+        /** Number of active filter entries reported by 0x9052 GetSearchModeAll (first uint32). */
+        fun searchFilterCount(data: ByteArray?): Int {
+            if (data == null || data.size < 4) return 0
+            return le(data).int
+        }
+
+        /** Compact hex preview for diagnostic logs. */
+        fun hexPreview(data: ByteArray, maxBytes: Int = 24): String {
+            if (data.isEmpty()) return "empty"
+            val shown = minOf(data.size, maxBytes)
+            val hex = (0 until shown).joinToString(" ") { "%02x".format(data[it]) }
+            return if (data.size > shown) "$hex ..." else hex
+        }
 
         fun isVideoName(filename: String): Boolean =
             filename.endsWith(".MOV", ignoreCase = true) || filename.endsWith(".MP4", ignoreCase = true)
@@ -588,7 +697,7 @@ class FujiPtp private constructor(private val socket: Socket) {
             return List(minOf(count, buffer.remaining() / 4)) { buffer.int }
         }
 
-        fun parseObjectInfo(handle: Int, data: ByteArray): ObjectInfo {
+        fun parseObjectInfo(handle: Int, data: ByteArray, slot: Int = 0): ObjectInfo {
             val buffer = le(data)
             buffer.int // storage
             val format = buffer.short.toInt() and 0xFFFF
@@ -607,7 +716,7 @@ class FujiPtp private constructor(private val socket: Socket) {
             buffer.int // sequence
             val filename = buffer.ptpString()
             val captureDate = buffer.ptpString()
-            return ObjectInfo(handle, format, size, width, height, filename, captureDate)
+            return ObjectInfo(handle, format, size, width, height, filename, captureDate, slot)
         }
 
         private fun ByteBuffer.ptpString(): String {

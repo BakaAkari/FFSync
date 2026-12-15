@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /**
  * What the camera told of each picture at the last look. Asking it about every
@@ -13,8 +14,13 @@ import java.io.File
  */
 internal object CameraListing {
 
-    /** Newest unread pictures read synchronously before the grid opens. */
+    /** Uniquely identifies an object on a multi-slot body, where handle numbers restart per slot. */
+    data class SlotHandle(val slot: Int, val handle: Int)
+
+    /** Newest unread pictures read synchronously on the primary slot before the grid opens. */
     const val INITIAL_LIST_BATCH = 24
+    /** Newest unread pictures read synchronously on secondary card slots so recent shots from both cards appear immediately. */
+    const val SECONDARY_INITIAL_BATCH = 4
     /** Older unread pictures queried per background backfill chunk (below PREVIEW and IMPORT). */
     const val BACKFILL_CHUNK = 12
 
@@ -27,6 +33,49 @@ internal object CameraListing {
 
     fun trusted(checked: Map<Int, FujiPtp.ObjectInfo?>, known: Map<Int, FujiPtp.ObjectInfo>): Boolean =
         checked.isNotEmpty() && checked.all { (handle, info) -> info != null && sameObject(info, known[handle]) }
+
+    /**
+     * Picks the slot that should stay active after listing so grid thumbnails
+     * avoid slot switches: the slot with the most handles wins, breaking ties
+     * in favor of [initialSlot].
+     */
+    fun choosePrimarySlot(countsBySlot: Map<Int, Int>, initialSlot: Int): Int {
+        if (countsBySlot.isEmpty()) return initialSlot
+        return countsBySlot.entries
+            .maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { it.key == initialSlot })
+            ?.key ?: initialSlot
+    }
+
+    /**
+     * Orders non-empty slots with [primarySlot] first, followed by secondary
+     * slots in descending handle count order.
+     */
+    fun orderSlotsForListing(handlesBySlot: Map<Int, List<Int>>, primarySlot: Int): List<Pair<Int, List<Int>>> =
+        handlesBySlot.entries
+            .filter { it.value.isNotEmpty() }
+            .sortedWith(compareByDescending<Map.Entry<Int, List<Int>>> { it.key == primarySlot }.thenByDescending { it.value.size })
+            .map { it.key to it.value }
+
+    /**
+     * Deduplicates identical copies across dual-slot Backup cards (same
+     * filename + non-blank captureDate), preferring [preferredSlot] so grid
+     * thumbnails and downloads stay on the active card without switching slots.
+     */
+    fun deduplicateAcrossSlots(infos: List<FujiPtp.ObjectInfo>, preferredSlot: Int): List<FujiPtp.ObjectInfo> {
+        if (infos.size <= 1) return infos
+        val ordered = infos.sortedByDescending { it.slot == preferredSlot }
+        val seen = HashSet<String>(ordered.size)
+        val result = ArrayList<FujiPtp.ObjectInfo>(ordered.size)
+        for (info in ordered) {
+            val dedupKey = if (info.captureDate.isNotBlank()) {
+                "${info.filename.uppercase(Locale.US)}|${info.captureDate}"
+            } else {
+                "slot:${info.slot}|handle:${info.handle}"
+            }
+            if (seen.add(dedupKey)) result += info
+        }
+        return result
+    }
 
     /**
      * Orders [handles] newest-first using the capture dates of the first and
@@ -55,17 +104,17 @@ internal object CameraListing {
     }
 
     /**
-     * The same picture by what makes its key, name and date: a listing read
+     * The same picture by what makes its key, slot, name and date: a listing read
      * property by property has no width or height, and may give another
      * format code, than one read with GetObjectInfo.
      */
     fun sameObject(a: FujiPtp.ObjectInfo, b: FujiPtp.ObjectInfo?): Boolean =
-        b != null && a.handle == b.handle && a.filename == b.filename && a.captureDate == b.captureDate
+        b != null && a.slot == b.slot && a.handle == b.handle && a.filename == b.filename && a.captureDate == b.captureDate
 
     // region Raw and JPEG of one shot
 
     /** "DSCF2255" of "DSCF2255.JPG", "DSCF2255(1).jpg" or "DSCF2255_edited.jpg". */
-    fun stem(name: String): String = name.uppercase(java.util.Locale.US).takeWhile { it.isLetterOrDigit() }
+    fun stem(name: String): String = name.uppercase(Locale.US).takeWhile { it.isLetterOrDigit() }
 
     /** As far apart as a RAF and the JPEG the camera wrote beside it may be stamped. */
     const val SIBLING_MS = 5_000L
@@ -193,6 +242,9 @@ internal object CameraListing {
     fun load(context: Context, address: String): Map<Int, FujiPtp.ObjectInfo> =
         runCatching { decode(File(context.filesDir, FILE).readText(), address) }.getOrDefault(emptyMap())
 
+    fun loadSlotted(context: Context, address: String): Map<SlotHandle, FujiPtp.ObjectInfo> =
+        runCatching { decodeSlotted(File(context.filesDir, FILE).readText(), address) }.getOrDefault(emptyMap())
+
     fun save(context: Context, address: String, infos: Collection<FujiPtp.ObjectInfo>) {
         runCatching { File(context.filesDir, FILE).writeText(encode(address, infos)) }
     }
@@ -200,19 +252,41 @@ internal object CameraListing {
     fun encode(address: String, infos: Collection<FujiPtp.ObjectInfo>): String {
         val objects = JSONArray()
         infos.forEach {
-            objects.put(JSONArray().put(it.handle).put(it.format).put(it.size).put(it.width).put(it.height).put(it.filename).put(it.captureDate))
+            objects.put(
+                JSONArray()
+                    .put(it.handle)
+                    .put(it.format)
+                    .put(it.size)
+                    .put(it.width)
+                    .put(it.height)
+                    .put(it.filename)
+                    .put(it.captureDate)
+                    .put(it.slot),
+            )
         }
         return JSONObject().put("address", address).put("objects", objects).toString()
     }
 
-    fun decode(text: String, address: String): Map<Int, FujiPtp.ObjectInfo> {
+    fun decode(text: String, address: String): Map<Int, FujiPtp.ObjectInfo> =
+        decodeSlotted(text, address).values.associateBy { it.handle }
+
+    fun decodeSlotted(text: String, address: String): Map<SlotHandle, FujiPtp.ObjectInfo> {
         val json = JSONObject(text)
         if (json.optString("address") != address) return emptyMap()
         val objects = json.getJSONArray("objects")
         return (0 until objects.length()).associate { index ->
             val o = objects.getJSONArray(index)
-            val info = FujiPtp.ObjectInfo(o.getInt(0), o.getInt(1), o.getLong(2), o.getInt(3), o.getInt(4), o.getString(5), o.getString(6))
-            info.handle to info
+            val info = FujiPtp.ObjectInfo(
+                handle = o.getInt(0),
+                format = o.getInt(1),
+                size = o.getLong(2),
+                width = o.getInt(3),
+                height = o.getInt(4),
+                filename = o.getString(5),
+                captureDate = o.getString(6),
+                slot = o.optInt(7, 0),
+            )
+            SlotHandle(info.slot, info.handle) to info
         }
     }
 
