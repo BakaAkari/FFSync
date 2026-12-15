@@ -52,6 +52,11 @@ class Prefs(context: Context) {
         get() = prefs.getString(KEY_CAMERA_WIFI_MODE, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_CAMERA_WIFI_MODE, value).apply()
 
+    /** Last connected camera Wi-Fi center frequency in MHz (e.g. 5200), or 0 if unknown. */
+    var cameraWifiFreq: Int
+        get() = prefs.getInt(KEY_CAMERA_WIFI_FREQ, 0)
+        set(value) = prefs.edit().putInt(KEY_CAMERA_WIFI_FREQ, value).apply()
+
     /** When the camera was last seen or heard over Bluetooth, in wall clock milliseconds. */
     var cameraLastSeen: Long
         get() = prefs.getLong(KEY_CAMERA_LAST_SEEN, 0L)
@@ -205,6 +210,7 @@ class Prefs(context: Context) {
         private const val KEY_CAMERA_NEARBY = "cameraNearby"
         private const val KEY_CAMERA_WIFI = "cameraWifi"
         private const val KEY_CAMERA_WIFI_MODE = "cameraWifiMode"
+        private const val KEY_CAMERA_WIFI_FREQ = "cameraWifiFreq"
         private const val KEY_CAMERA_LAST_SEEN = "cameraLastSeen"
         private const val KEY_CAMERA_GEO = "cameraGeo"
         private const val KEY_CAMERA_RAW = "cameraRaw"

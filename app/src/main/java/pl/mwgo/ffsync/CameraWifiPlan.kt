@@ -43,16 +43,94 @@ internal object CameraWifiPlan {
         }
     }
 
+    /** Whether [freqMhz] is a valid 2.4 GHz or 5 GHz Wi-Fi channel center frequency. */
+    fun isValidWifiFrequencyMhz(freqMhz: Int): Boolean =
+        freqMhz in 2412..2484 || freqMhz in 5170..5885
+
+    /**
+     * Builds a bounded list of preferred Wi-Fi channel frequencies (MHz) for
+     * Android 14+ `WifiNetworkSpecifier.Builder.setPreferredChannelsFrequenciesMhz`.
+     *
+     * Scanning 4 channels (~300–600 ms) instead of all 40+ channels (~2.4 s)
+     * cuts visible join time significantly on 5 GHz Fujifilm APs (which pick
+     * non-DFS UNII-1 channels 36/40/44/48). If the last connected frequency was
+     * 2.4 GHz, prioritizes that frequency and channels 1/6/11 instead.
+     */
+    fun preferredChannelsMhz(lastFreqMhz: Int, maxChannels: Int): IntArray {
+        if (maxChannels <= 0) return IntArray(0)
+        val ordered = LinkedHashSet<Int>()
+        if (isValidWifiFrequencyMhz(lastFreqMhz)) {
+            ordered.add(lastFreqMhz)
+        }
+        val defaults = if (lastFreqMhz in 2412..2484) DEFAULT_24GHZ_CHANNELS else DEFAULT_5GHZ_UNII1_CHANNELS
+        for (freq in defaults) {
+            if (ordered.size >= maxChannels) break
+            ordered.add(freq)
+        }
+        return ordered.take(maxChannels).toIntArray()
+    }
+
+    /** Multi-stage Wi-Fi join strategy that avoids Android's 20 s periodic scan sleep. */
+    enum class JoinStage {
+        /** Fast preferred-channel visible scan on Android 14+ for already-approved APs. */
+        PREFERRED_CHANNELS,
+        /** First full-band scan with primary visibility mode. */
+        FULL_BAND_PRIMARY,
+        /** Immediate fresh full-band re-request if scan #1 missed a late-booting AP. */
+        FULL_BAND_RETRY,
+        /** Opposite visibility fallback (visible <-> hidden) for legacy hidden-SSID bodies. */
+        OPPOSITE_VISIBILITY,
+    }
+
+    /**
+     * Picks the starting [JoinStage]. Preferred-channel fast scan is used only when
+     * API 34+ channels are available, the AP is visible, and this SSID already has a
+     * remembered v2 approval (so Android bypasses the user confirmation dialog).
+     */
+    fun initialJoinStage(
+        hidden: Boolean,
+        hasPreferredChannels: Boolean,
+        hasRememberedApproval: Boolean,
+    ): JoinStage = if (!hidden && hasPreferredChannels && hasRememberedApproval) {
+        JoinStage.PREFERRED_CHANNELS
+    } else {
+        JoinStage.FULL_BAND_PRIMARY
+    }
+
+    /**
+     * Returns the next [JoinStage] to advance to when the current stage times out
+     * or returns `onUnavailable`, or `null` when no fallback stages remain.
+     */
+    fun nextJoinStage(current: JoinStage, allowOppositeVisibility: Boolean): JoinStage? = when (current) {
+        JoinStage.PREFERRED_CHANNELS -> JoinStage.FULL_BAND_PRIMARY
+        JoinStage.FULL_BAND_PRIMARY -> JoinStage.FULL_BAND_RETRY
+        JoinStage.FULL_BAND_RETRY -> if (allowOppositeVisibility) JoinStage.OPPOSITE_VISIBILITY else null
+        JoinStage.OPPOSITE_VISIBILITY -> null
+    }
+
+    /**
+     * Optional fast re-poke delay (ms) before cancelling a stalled scan request
+     * and advancing to [nextJoinStage] so Android runs a fresh scan immediately
+     * instead of sleeping for `WifiNetworkFactory`'s ~20 s periodic scan interval.
+     * Returns `null` when the stage should wait for Android's full request timeout
+     * (e.g. when a user confirmation dialog may be showing).
+     */
+    fun repokeDelayMs(stage: JoinStage, hasRememberedApproval: Boolean): Long? = when (stage) {
+        JoinStage.PREFERRED_CHANNELS -> PREFERRED_CHANNEL_REPOKE_MS
+        JoinStage.FULL_BAND_PRIMARY -> if (hasRememberedApproval) FULL_BAND_REPOKE_MS else null
+        JoinStage.FULL_BAND_RETRY, JoinStage.OPPOSITE_VISIBILITY -> null
+    }
+
     /**
      * Decides how to reconcile a freshly received BLE Wi-Fi reply with an
-     * optional speculative Wi-Fi pre-scan started while Bluetooth woke the AP.
+     * optional Wi-Fi join started as soon as `AP_LAUNCHED (0x8001)` arrived.
      */
     enum class SpeculativeAction {
         /** Already connected or actively scanning the exact same SSID/passphrase/BSSID. */
         KEEP_SPECULATIVE,
-        /** Cancel any stale speculative scan and join the fresh BLE credentials. */
+        /** Cancel any stale scan and join the fresh BLE credentials. */
         REPLACE_WITH_BLE,
-        /** No speculative scan is active; start a normal join with the BLE credentials. */
+        /** No join is active; start a normal join with the BLE credentials. */
         START_FRESH,
     }
 
@@ -173,6 +251,10 @@ internal object CameraWifiPlan {
         }
     }
 
+    private val DEFAULT_5GHZ_UNII1_CHANNELS = intArrayOf(5180, 5200, 5220, 5240)
+    private val DEFAULT_24GHZ_CHANNELS = intArrayOf(2412, 2437, 2462)
+    private const val PREFERRED_CHANNEL_REPOKE_MS = 4_000L
+    private const val FULL_BAND_REPOKE_MS = 6_500L
     private const val MODE_PREFIX = "v2:"
     private const val MODE_HIDDEN = "hidden"
     private const val MODE_VISIBLE = "visible"

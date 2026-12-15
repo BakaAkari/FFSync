@@ -1,7 +1,9 @@
 package pl.mwgo.ffsync
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,6 +79,84 @@ class CameraWifiPlanTest {
                 visibleInScan = false,
                 rememberedMode = visible,
             ),
+        )
+    }
+
+    @Test
+    fun `preferred channels prioritize remembered frequency and cap at device limit`() {
+        assertFalse(CameraWifiPlan.isValidWifiFrequencyMhz(0))
+        assertFalse(CameraWifiPlan.isValidWifiFrequencyMhz(900))
+        assertTrue(CameraWifiPlan.isValidWifiFrequencyMhz(2437))
+        assertTrue(CameraWifiPlan.isValidWifiFrequencyMhz(5200))
+
+        // Unknown frequency defaults to 5 GHz UNII-1 channels (36/40/44/48).
+        assertArrayEquals(
+            intArrayOf(5180, 5200, 5220, 5240),
+            CameraWifiPlan.preferredChannelsMhz(lastFreqMhz = 0, maxChannels = 10),
+        )
+        // Remembered 5 GHz channel moves to the front without duplicating.
+        assertArrayEquals(
+            intArrayOf(5200, 5180, 5220, 5240),
+            CameraWifiPlan.preferredChannelsMhz(lastFreqMhz = 5200, maxChannels = 10),
+        )
+        // Non-UNII-1 5 GHz frequency is placed first, capped at maxChannels.
+        assertArrayEquals(
+            intArrayOf(5745, 5180, 5200),
+            CameraWifiPlan.preferredChannelsMhz(lastFreqMhz = 5745, maxChannels = 3),
+        )
+        // Remembered 2.4 GHz frequency builds 2.4 GHz channel set.
+        assertArrayEquals(
+            intArrayOf(2437, 2412, 2462),
+            CameraWifiPlan.preferredChannelsMhz(lastFreqMhz = 2437, maxChannels = 10),
+        )
+        // Device returning 0 maxChannels disables channel restriction cleanly.
+        assertArrayEquals(
+            IntArray(0),
+            CameraWifiPlan.preferredChannelsMhz(lastFreqMhz = 5200, maxChannels = 0),
+        )
+    }
+
+    @Test
+    fun `staged join avoids 20s scan sleep for approved APs without cutting off first-time user prompt`() {
+        // Approved visible AP on API 34+: starts with preferred channels and fast repoke.
+        val approvedStart = CameraWifiPlan.initialJoinStage(
+            hidden = false,
+            hasPreferredChannels = true,
+            hasRememberedApproval = true,
+        )
+        assertEquals(CameraWifiPlan.JoinStage.PREFERRED_CHANNELS, approvedStart)
+        assertNotNull(CameraWifiPlan.repokeDelayMs(approvedStart, hasRememberedApproval = true))
+
+        // Escalation order: PREFERRED_CHANNELS -> FULL_BAND_PRIMARY -> FULL_BAND_RETRY -> OPPOSITE_VISIBILITY -> null.
+        val s2 = CameraWifiPlan.nextJoinStage(approvedStart, allowOppositeVisibility = true)
+        assertEquals(CameraWifiPlan.JoinStage.FULL_BAND_PRIMARY, s2)
+        assertNotNull(CameraWifiPlan.repokeDelayMs(s2!!, hasRememberedApproval = true))
+
+        val s3 = CameraWifiPlan.nextJoinStage(s2, allowOppositeVisibility = true)
+        assertEquals(CameraWifiPlan.JoinStage.FULL_BAND_RETRY, s3)
+        assertNull(CameraWifiPlan.repokeDelayMs(s3!!, hasRememberedApproval = true))
+
+        val s4 = CameraWifiPlan.nextJoinStage(s3, allowOppositeVisibility = true)
+        assertEquals(CameraWifiPlan.JoinStage.OPPOSITE_VISIBILITY, s4)
+        assertNull(CameraWifiPlan.repokeDelayMs(s4!!, hasRememberedApproval = true))
+        assertNull(CameraWifiPlan.nextJoinStage(s4, allowOppositeVisibility = true))
+
+        // Without opposite visibility fallback, stops after FULL_BAND_RETRY.
+        assertNull(CameraWifiPlan.nextJoinStage(s3, allowOppositeVisibility = false))
+
+        // Unapproved first-time camera: starts at FULL_BAND_PRIMARY with NO repoke so user can tap system dialog.
+        val firstTimeStart = CameraWifiPlan.initialJoinStage(
+            hidden = false,
+            hasPreferredChannels = true,
+            hasRememberedApproval = false,
+        )
+        assertEquals(CameraWifiPlan.JoinStage.FULL_BAND_PRIMARY, firstTimeStart)
+        assertNull(CameraWifiPlan.repokeDelayMs(firstTimeStart, hasRememberedApproval = false))
+
+        // Hidden SSID skips preferred channels.
+        assertEquals(
+            CameraWifiPlan.JoinStage.FULL_BAND_PRIMARY,
+            CameraWifiPlan.initialJoinStage(hidden = true, hasPreferredChannels = true, hasRememberedApproval = true),
         )
     }
 

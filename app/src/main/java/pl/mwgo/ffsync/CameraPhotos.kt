@@ -128,8 +128,8 @@ object CameraPhotos {
     @Volatile private var network: Network? = null
     @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var appContext: Context? = null
-    /** Main thread: speculative Wi-Fi pre-scan launched while Bluetooth wakes the camera AP. */
-    private var speculativeJoin: Runnable? = null
+    /** Main thread: Wi-Fi join state, anti-20s repoke timer, and end-to-end timing. */
+    private var joinRepoke: Runnable? = null
     private var joiningWifi: CameraLinkService.Wifi? = null
     private var bleWifiPending = false
     private var joinAllowFallback = true
@@ -214,9 +214,9 @@ object CameraPhotos {
      * a drop too: a camera spoken to over PTP again without being woken over
      * Bluetooth first answers 0x2009 to everything.
      */
-    private fun cancelSpeculativeJoin() {
-        speculativeJoin?.let { main.removeCallbacks(it) }
-        speculativeJoin = null
+    private fun cancelJoinRepoke() {
+        joinRepoke?.let { main.removeCallbacks(it) }
+        joinRepoke = null
     }
 
     private fun start(app: Context) {
@@ -243,29 +243,28 @@ object CameraPhotos {
         update(State.Busy(R.string.photos_step_wifi))
         val attempt = generation
         bleWifiPending = true
-        cancelSpeculativeJoin()
-        if (saved != null) {
-            // Overlap Android's Wi-Fi scan with the camera's ~5.7 s AP boot: requestNetwork()
-            // keeps the phone's current Wi-Fi intact until the matching camera beacon appears.
-            val prescan = Runnable {
-                speculativeJoin = null
-                if (attempt != generation || !bleWifiPending || network != null || networkCallback != null) return@Runnable
-                Diagnostics.note("Pre-scanning saved camera Wi-Fi ${saved.ssid} while Bluetooth wakes the AP")
+        cancelJoinRepoke()
+        link.startWifi(
+            onApLaunched = {
+                // Start Wi-Fi scanning the exact millisecond the camera reports AP_LAUNCHED (0x8001):
+                // the AP is already beaconing (avoiding Android's 20 s periodic scan backoff), and
+                // scanning overlaps the ~218 ms BLE SSID/passphrase/MAC reads.
+                if (attempt != generation || !bleWifiPending || saved == null || network != null || networkCallback != null) {
+                    return@startWifi
+                }
+                Diagnostics.note("AP launched (0x8001); starting Wi-Fi join for ${saved.ssid} in parallel with BLE credential reads")
                 join(app, saved, timeoutMs = PRIMARY_JOIN_TIMEOUT_MS, allowFallback = false)
-            }
-            speculativeJoin = prescan
-            main.postDelayed(prescan, SPECULATIVE_JOIN_DELAY_MS)
-        }
-        link.startWifi { wifi ->
+            },
+        ) { wifi ->
             // Ended by hand while the camera was still starting its Wi-Fi.
             if (attempt != generation) return@startWifi
             bleWifiPending = false
-            cancelSpeculativeJoin()
             if (wifi == null) {
                 if (network != null) {
                     Diagnostics.note("Bluetooth AP reply missed, but Wi-Fi is already joined")
                     return@startWifi
                 }
+                cancelJoinRepoke()
                 fail(app.getString(R.string.photos_wifi_failed))
             } else {
                 Prefs(app).cameraWifi = "${wifi.ssid}\n${wifi.passphrase}\n${wifi.bssid}"
@@ -276,12 +275,13 @@ object CameraPhotos {
                     )
                 ) {
                     CameraWifiPlan.SpeculativeAction.KEEP_SPECULATIVE -> {
-                        // Speculative pre-scan already joined or is scanning the exact AP; arm fallback if needed.
+                        // AP_LAUNCHED join is already scanning or connected to the exact AP; arm fallback if needed.
                         joinAllowFallback = true
-                        Diagnostics.note("Keeping active Wi-Fi pre-scan for ${wifi.ssid}")
+                        Diagnostics.note("Keeping active Wi-Fi join for ${wifi.ssid}")
                     }
                     CameraWifiPlan.SpeculativeAction.REPLACE_WITH_BLE -> {
-                        Diagnostics.note("Camera Wi-Fi credentials changed; replacing speculative scan with ${wifi.ssid}")
+                        Diagnostics.note("Camera Wi-Fi credentials changed; replacing scan with ${wifi.ssid}")
+                        cancelJoinRepoke()
                         val oldCallback = networkCallback
                         networkCallback = null
                         joiningWifi = null
@@ -298,9 +298,36 @@ object CameraPhotos {
     }
 
     /**
-     * Joins the camera's Wi-Fi using the remembered visibility mode (or visible
-     * immediately when the SSID is already in the phone's scan results), falling
-     * back once to the opposite visibility mode only if the first attempt misses.
+     * Builds preferred Wi-Fi scan frequencies on Android 14+ (API 34+) so visible
+     * joins scan 4 non-DFS 5 GHz UNII-1 channels (~300–600 ms) instead of 40+ channels (~2.4 s).
+     */
+    private fun preferredChannels(context: Context): IntArray {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return IntArray(0)
+        val wifiManager = context.getSystemService(android.net.wifi.WifiManager::class.java) ?: return IntArray(0)
+        val maxChannels = runCatching { wifiManager.maxNumberOfChannelsPerNetworkSpecifierRequest }.getOrDefault(0)
+        return CameraWifiPlan.preferredChannelsMhz(Prefs(context).cameraWifiFreq, maxChannels)
+    }
+
+    /** Extracts the connected Wi-Fi center frequency (MHz) for channel-hinted scans on future connects. */
+    private fun connectedFrequencyMhz(context: Context, manager: ConnectivityManager, available: Network): Int {
+        val fromCaps = runCatching {
+            val info = manager.getNetworkCapabilities(available)?.transportInfo as? android.net.wifi.WifiInfo
+            info?.frequency ?: 0
+        }.getOrDefault(0)
+        if (CameraWifiPlan.isValidWifiFrequencyMhz(fromCaps)) return fromCaps
+        @Suppress("DEPRECATION")
+        val fromManager = runCatching {
+            context.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency ?: 0
+        }.getOrDefault(0)
+        return if (CameraWifiPlan.isValidWifiFrequencyMhz(fromManager)) fromManager else 0
+    }
+
+    /**
+     * Joins the camera's Wi-Fi using staged scanning:
+     * 1. On Android 14+ for already-approved visible APs, probes preferred channels first (~300–600 ms).
+     * 2. Falls back immediately (4 s / 6.5 s fast re-poke) to a fresh full-band visible scan so Android's
+     *    WifiNetworkFactory never sits idle in its 20 s periodic scan sleep.
+     * 3. Falls back once to the opposite visibility mode (`hidden = true`) for legacy hidden-SSID cameras.
      */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun join(
@@ -314,17 +341,36 @@ object CameraPhotos {
             rememberedMode = Prefs(context).cameraWifiMode,
         ),
         allowFallback: Boolean = true,
+        stage: CameraWifiPlan.JoinStage = CameraWifiPlan.initialJoinStage(
+            hidden = hidden,
+            hasPreferredChannels = preferredChannels(context).isNotEmpty(),
+            hasRememberedApproval = CameraWifiPlan.parseMode(Prefs(context).cameraWifiMode, wifi.ssid) != null,
+        ),
     ) {
         update(State.Busy(R.string.photos_step_join))
-        Diagnostics.note("Joining the camera's Wi-Fi ${wifi.ssid}${if (hidden) ", hidden" else ", visible"}")
+        cancelJoinRepoke()
+        val channels = if (stage == CameraWifiPlan.JoinStage.PREFERRED_CHANNELS && !hidden) {
+            preferredChannels(context)
+        } else {
+            IntArray(0)
+        }
+        val channelDesc = if (channels.isNotEmpty()) " channels=${channels.joinToString(",")}" else " full-band"
+        Diagnostics.note("Joining the camera's Wi-Fi ${wifi.ssid}${if (hidden) ", hidden" else ", visible"} ($stage$channelDesc)")
         val attempt = generation
+        val hasRememberedApproval = CameraWifiPlan.parseMode(Prefs(context).cameraWifiMode, wifi.ssid) != null
         joiningWifi = wifi
         joinAllowFallback = allowFallback
         val specifier = WifiNetworkSpecifier.Builder()
             .setSsid(wifi.ssid)
             .setWpa2Passphrase(wifi.passphrase)
             .setIsHiddenSsid(hidden)
-            .apply { runCatching { setBssid(MacAddress.fromString(wifi.bssid)) } }
+            .apply {
+                runCatching { setBssid(MacAddress.fromString(wifi.bssid)) }
+                if (channels.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    runCatching { setPreferredChannelsFrequenciesMhz(channels) }
+                        .onFailure { Log.w(Prefs.TAG, "Could not set preferred Wi-Fi channels", it) }
+                }
+            }
             .build()
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -332,21 +378,65 @@ object CameraPhotos {
             .setNetworkSpecifier(specifier)
             .build()
         val manager = context.getSystemService(ConnectivityManager::class.java)
-        val callback = object : ConnectivityManager.NetworkCallback() {
+        lateinit var callback: ConnectivityManager.NetworkCallback
+        fun advanceOrFail(reason: String) {
+            if (attempt != generation || networkCallback !== callback) return
+            cancelJoinRepoke()
+            networkCallback = null
+            joiningWifi = null
+            runCatching { manager.unregisterNetworkCallback(callback) }
+            Diagnostics.note(reason)
+            val next = CameraWifiPlan.nextJoinStage(stage, allowOppositeVisibility = joinAllowFallback)
+            if (next == null) {
+                if (bleWifiPending) {
+                    Diagnostics.note("Parallel Wi-Fi join timed out; waiting for Bluetooth AP details")
+                    return
+                }
+                fail(context.getString(R.string.photos_join_failed))
+                return
+            }
+            val nextHidden = if (next == CameraWifiPlan.JoinStage.OPPOSITE_VISIBILITY) !hidden else hidden
+            val nextTimeout = when (next) {
+                CameraWifiPlan.JoinStage.OPPOSITE_VISIBILITY -> FALLBACK_JOIN_TIMEOUT_MS
+                CameraWifiPlan.JoinStage.FULL_BAND_RETRY -> RETRY_JOIN_TIMEOUT_MS
+                else -> timeoutMs
+            }
+            val nextAllowFallback = if (next == CameraWifiPlan.JoinStage.OPPOSITE_VISIBILITY) false else joinAllowFallback
+            join(
+                context = context,
+                wifi = wifi,
+                timeoutMs = nextTimeout,
+                hidden = nextHidden,
+                allowFallback = nextAllowFallback,
+                stage = next,
+            )
+        }
+        callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(available: Network) {
                 if (attempt != generation || networkCallback !== this) return
+                network = available
                 val joinedAt = android.os.SystemClock.elapsedRealtime()
                 wifiJoinedAtMs = joinedAt
                 val elapsed = if (connectStartMs > 0L) joinedAt - connectStartMs else -1L
+                val freq = connectedFrequencyMhz(context, manager, available)
+                val prefs = Prefs(context)
+                prefs.cameraWifiMode = CameraWifiPlan.encodeMode(wifi.ssid, hidden)
+                if (freq > 0) prefs.cameraWifiFreq = freq
                 Diagnostics.note(
                     "Joined the camera's Wi-Fi${if (hidden) ", hidden" else ", visible"}" +
-                        if (elapsed >= 0L) " (${elapsed}ms)" else "",
+                        buildString {
+                            if (elapsed >= 0L || freq > 0) {
+                                append(" (")
+                                if (elapsed >= 0L) append("${elapsed}ms")
+                                if (elapsed >= 0L && freq > 0) append(", ")
+                                if (freq > 0) append("${freq}MHz")
+                                append(")")
+                            }
+                        },
                 )
-                Prefs(context).cameraWifiMode = CameraWifiPlan.encodeMode(wifi.ssid, hidden)
-                network = available
                 main.post {
                     if (attempt != generation) return@post
-                    cancelSpeculativeJoin()
+                    cancelJoinRepoke()
                     hold(context)
                 }
                 onWorker { open(context, available) }
@@ -354,21 +444,7 @@ object CameraPhotos {
 
             override fun onUnavailable() {
                 main.post {
-                    if (attempt != generation || networkCallback !== this) return@post
-                    networkCallback = null
-                    joiningWifi = null
-                    Diagnostics.note("The camera's Wi-Fi not found${if (hidden) " as hidden" else " as visible"}")
-                    if (bleWifiPending) {
-                        Diagnostics.note("Speculative Wi-Fi pre-scan timed out; waiting for Bluetooth AP details")
-                        return@post
-                    }
-                    if (joinAllowFallback) {
-                        val nextHidden = !hidden
-                        Log.i(Prefs.TAG, "The camera's Wi-Fi not found as ${if (hidden) "hidden" else "visible"}, retrying as ${if (nextHidden) "hidden" else "visible"}")
-                        join(context, wifi, FALLBACK_JOIN_TIMEOUT_MS, hidden = nextHidden, allowFallback = false)
-                    } else {
-                        fail(context.getString(R.string.photos_join_failed))
-                    }
+                    advanceOrFail("The camera's Wi-Fi not found${if (hidden) " as hidden" else " as visible"} ($stage)")
                 }
             }
 
@@ -388,6 +464,16 @@ object CameraPhotos {
             networkCallback = null
             joiningWifi = null
             if (!bleWifiPending) fail(context.getString(R.string.photos_join_failed))
+            return
+        }
+        CameraWifiPlan.repokeDelayMs(stage, hasRememberedApproval)?.let { delayMs ->
+            val repoke = Runnable {
+                joinRepoke = null
+                if (attempt != generation || networkCallback !== callback || network != null) return@Runnable
+                advanceOrFail("Wi-Fi stage $stage had no match in ${delayMs}ms; escalating immediately to avoid 20s scan sleep")
+            }
+            joinRepoke = repoke
+            main.postDelayed(repoke, delayMs)
         }
     }
 
@@ -896,7 +982,7 @@ object CameraPhotos {
      */
     private fun release(dropped: Boolean = false) {
         generation++
-        cancelSpeculativeJoin()
+        cancelJoinRepoke()
         bleWifiPending = false
         joiningWifi = null
         joinAllowFallback = true
@@ -2038,9 +2124,9 @@ object CameraPhotos {
     private const val IMPORT = 2
     private const val BACKFILL = 3
 
-    private const val SPECULATIVE_JOIN_DELAY_MS = 1_200L
     private const val PRIMARY_JOIN_TIMEOUT_MS = 25_000
-    private const val FALLBACK_JOIN_TIMEOUT_MS = 35_000
+    private const val RETRY_JOIN_TIMEOUT_MS = 20_000
+    private const val FALLBACK_JOIN_TIMEOUT_MS = 30_000
     private const val SAVED_JOIN_TIMEOUT_MS = 30_000
     private const val CONNECT_WINDOW_MS = 30_000L
     private const val REST_MS = 20_000L

@@ -362,6 +362,7 @@ class CameraLinkService : Service() {
     data class Wifi(val ssid: String, val passphrase: String, val bssid: String)
 
     private var wifiWanted: ((Wifi?) -> Unit)? = null
+    private var wifiApLaunched: (() -> Unit)? = null
     private var apStateSubscribed = false
     private var launchAttempts = 0
     private var wifiSsid = ""
@@ -369,10 +370,12 @@ class CameraLinkService : Service() {
     private val wifiTimeout = Runnable { finishWifi(null) }
 
     /**
-     * Asks the camera to start its access point for viewing its pictures, and
-     * answers with how to join it, or null when it did not come up.
+     * Asks the camera to start its access point for viewing its pictures, notifies
+     * [onApLaunched] the instant the camera reports `AP_LAUNCHED (0x8001)` (so
+     * Wi-Fi scanning can overlap the 3 GATT credential reads), and answers [result]
+     * with the fresh credentials or null when the AP did not come up.
      */
-    fun startWifi(result: (Wifi?) -> Unit) {
+    fun startWifi(onApLaunched: () -> Unit = {}, result: (Wifi?) -> Unit) {
         val launch = characteristic(FujifilmGeo.FUNCTION_LAUNCH_REQUEST)
         val state = characteristic(FujifilmGeo.AP_STATE)
         if (!connected || launch == null || state == null) {
@@ -380,6 +383,7 @@ class CameraLinkService : Service() {
             return
         }
         wifiWanted = result
+        wifiApLaunched = onApLaunched
         main.postDelayed(wifiTimeout, WIFI_TIMEOUT_MS)
         Diagnostics.note("Asking ${prefs.cameraName} over Bluetooth to start its Wi-Fi")
         if (!apStateSubscribed) enqueue { subscribe(state) }
@@ -392,9 +396,12 @@ class CameraLinkService : Service() {
         Diagnostics.note("Camera access point state 0x%04X".format(state))
         if (wifiWanted == null) return
         when (state) {
-            FujifilmGeo.AP_LAUNCHED, FujifilmGeo.AP_LAUNCHED + 2 -> listOf(
-                FujifilmGeo.WIFI_SSID, FujifilmGeo.WIFI_PASSPHRASE, FujifilmGeo.WIFI_MAC,
-            ).forEach { uuid -> characteristic(uuid)?.let { enqueue { gatt?.readCharacteristic(it) == true } } }
+            FujifilmGeo.AP_LAUNCHED, FujifilmGeo.AP_LAUNCHED + 2 -> {
+                listOf(
+                    FujifilmGeo.WIFI_SSID, FujifilmGeo.WIFI_PASSPHRASE, FujifilmGeo.WIFI_MAC,
+                ).forEach { uuid -> characteristic(uuid)?.let { enqueue { gatt?.readCharacteristic(it) == true } } }
+                wifiApLaunched?.also { wifiApLaunched = null }?.invoke()
+            }
             // Right after a session the camera may still be busy; XApp asks again too.
             FujifilmGeo.AP_FAILED -> {
                 val launch = characteristic(FujifilmGeo.FUNCTION_LAUNCH_REQUEST)
@@ -411,6 +418,7 @@ class CameraLinkService : Service() {
 
     private fun finishWifi(wifi: Wifi?) {
         main.removeCallbacks(wifiTimeout)
+        wifiApLaunched = null
         val result = wifiWanted ?: return
         wifiWanted = null
         result(wifi)
