@@ -47,7 +47,7 @@
     <string name="permission_companion_failed">未找到相机。请开机后重试。</string>
     <string name="permission_location">位置信息，始终允许</string>
     <string name="permission_location_partial">仅使用期间允许，请选择“始终允许”</string>
-    <string name="permission_location_explanation">相机开机时手机多半在口袋里，因此需要在未打开 FFSync 任何界面时也能读取位置。</string>
+    <string name="permission_location_explanation">相机开机时手机多半在口袋里，因此需要在未打开 FujiLink 任何界面时也能读取位置。</string>
     <string name="camera_sync_connecting">正在连接相机…</string>
     <string name="camera_link_ready">已连接</string>
     <string name="camera_wifi_connect">连接相机的 Wi-Fi</string>
@@ -117,8 +117,8 @@
     <string name="camera_sync_waiting">已连接，正在发送位置与时间…</string>
     <string name="camera_sync_done">已于 %1$s 发送位置与时间</string>
     <string name="camera_sync_time_only">已于 %1$s 发送时间，无精确位置</string>
-    <string name="camera_sync_location_denied">已于 %1$s 发送时间。无位置：FFSync 无权使用位置，相机沿用上次的位置</string>
-    <string name="camera_sync_location_not_always">已于 %1$s 发送时间。无位置：请将 FFSync 的位置权限设为始终允许，相机沿用上次的位置</string>
+    <string name="camera_sync_location_denied">已于 %1$s 发送时间。无位置：FujiLink 无权使用位置，相机沿用上次的位置</string>
+    <string name="camera_sync_location_not_always">已于 %1$s 发送时间。无位置：请将 FujiLink 的位置权限设为始终允许，相机沿用上次的位置</string>
     <string name="camera_sync_location_off">已于 %1$s 发送时间。无位置：手机定位已关闭，相机沿用上次的位置</string>
     <string name="camera_notification_title">%1$s 已开机</string>
     <string name="camera_notification_text">相机已开机且在蓝牙范围内</string>
@@ -393,7 +393,7 @@
     <string name="telemetry_wake">唤醒蓝牙重连</string>
     <string name="telemetry_waking">正在重连…</string>
     <string name="telemetry_pair">前往配对相机</string>
-    <string name="telemetry_blocked_denied">未授予 FFSync 位置权限</string>
+    <string name="telemetry_blocked_denied">未授予 FujiLink 位置权限</string>
     <string name="telemetry_blocked_not_always">请将位置权限设为「始终允许」</string>
     <string name="telemetry_blocked_off">手机定位已关闭</string>
 </resources>

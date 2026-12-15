@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Sculpted concentric power-switch collar with smooth 7:30 paddle lever -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,32 C66.15,32 76,41.85 76,54 C76,66.15 66.15,76 54,76 C49.6,76 45.7,74.8 42.3,73.1 C40.5,72.2 38.7,73.0 37.3,74.5 L34.6,77.2 C32.7,79.1 29.6,79.1 27.7,77.2 L25.6,75.1 C23.7,73.2 23.7,70.1 25.6,68.2 L29.4,64.4 C31.0,62.8 32.0,60.7 32.0,58.2 L32.0,54 C32.0,41.85 41.85,32 54,32 Z M54,37.8 C45.05,37.8 37.8,45.05 37.8,54 C37.8,62.95 45.05,70.2 54,70.2 C62.95,70.2 70.2,62.95 70.2,54 C70.2,45.05 62.95,37.8 54,37.8 Z" />
+
+    <!-- Center solid raw-brass soft-release shutter button -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,41.2 A12.8,12.8 0 1,0 54,66.8 A12.8,12.8 0 1,0 54,41.2 Z" />
+
+    <!-- Iconic pair of left indicator dots (larger upper, smaller lower) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M27.0,51.2 A1.85,1.85 0 1,0 27.0,54.9 A1.85,1.85 0 1,0 27.0,51.2 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M28.3,58.4 A1.25,1.25 0 1,0 28.3,60.9 A1.25,1.25 0 1,0 28.3,58.4 Z" />
+</vector>
