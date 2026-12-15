@@ -47,7 +47,7 @@ class Prefs(context: Context) {
         get() = prefs.getString(KEY_CAMERA_WIFI, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_CAMERA_WIFI, value).apply()
 
-    /** Last working SSID visibility mode, encoded as "<ssid>:visible" or "<ssid>:hidden". */
+    /** Last working SSID visibility mode, encoded as "v2:<ssid>:visible" or "v2:<ssid>:hidden". */
     var cameraWifiMode: String
         get() = prefs.getString(KEY_CAMERA_WIFI_MODE, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_CAMERA_WIFI_MODE, value).apply()
@@ -84,10 +84,19 @@ class Prefs(context: Context) {
     /**
      * Whether the camera's pictures are listed property by property where it
      * answers so well, see [CameraListing.Reader]; off, always with GetObjectInfo.
+     * Re-enabling clears remembered unsupported cameras so firmware updates are re-probed.
      */
     var cameraFastList: Boolean
         get() = prefs.getBoolean(KEY_CAMERA_FAST_LIST, true)
-        set(value) = prefs.edit().putBoolean(KEY_CAMERA_FAST_LIST, value).apply()
+        set(value) = prefs.edit().apply {
+            putBoolean(KEY_CAMERA_FAST_LIST, value)
+            if (value) remove(KEY_CAMERA_FAST_LIST_UNSUPPORTED)
+        }.apply()
+
+    /** Comma-separated camera BLE addresses proven not to support MTP 0x9803 fast listing. */
+    var cameraFastListUnsupported: String
+        get() = prefs.getString(KEY_CAMERA_FAST_LIST_UNSUPPORTED, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_CAMERA_FAST_LIST_UNSUPPORTED, value).apply()
 
     /** Whether the app opens on the gallery's grid rather than the studio home; off unless chosen in the settings. */
     var openGalleryFirst: Boolean
@@ -200,6 +209,7 @@ class Prefs(context: Context) {
         private const val KEY_CAMERA_GEO = "cameraGeo"
         private const val KEY_CAMERA_RAW = "cameraRaw"
         private const val KEY_CAMERA_FAST_LIST = "cameraFastList"
+        private const val KEY_CAMERA_FAST_LIST_UNSUPPORTED = "cameraFastListUnsupported"
         private const val KEY_CAMERA_GEO_INTERVAL = "cameraGeoInterval"
         private const val KEY_GALLERY_TOP = "galleryTop"
         private const val KEY_GALLERY_TOP_OFFSET = "galleryTopOffset"

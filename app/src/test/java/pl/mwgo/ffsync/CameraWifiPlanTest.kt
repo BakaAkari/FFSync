@@ -10,19 +10,66 @@ class CameraWifiPlanTest {
 
     @Test
     fun `visible in scan always prefers visible mode over hidden`() {
+        val v2Hidden = CameraWifiPlan.encodeMode("FUJIFILM-GFX100SII-07CE", hidden = true)
         assertFalse(
             CameraWifiPlan.preferHidden(
                 ssid = "FUJIFILM-GFX100SII-07CE",
                 passphrase = "secret",
                 visibleInScan = true,
-                rememberedMode = "FUJIFILM-GFX100SII-07CE:hidden",
+                rememberedMode = v2Hidden,
             ),
         )
     }
 
     @Test
-    fun `remembered mode applies only to matching ssid`() {
+    fun `default is visible-first and legacy v1 hidden cache is ignored`() {
+        // Fresh camera with WPA2 passphrase defaults to visible (modern Fujifilm APs broadcast SSID).
+        assertFalse(
+            CameraWifiPlan.preferHidden(
+                ssid = "FUJIFILM-GFX100SII-07CE",
+                passphrase = "secret",
+                visibleInScan = false,
+                rememberedMode = "",
+            ),
+        )
+        // Legacy v1 poisoned "<ssid>:hidden" cache must be ignored so visible-first is restored.
+        assertFalse(
+            CameraWifiPlan.preferHidden(
+                ssid = "FUJIFILM-GFX100SII-07CE",
+                passphrase = "secret",
+                visibleInScan = false,
+                rememberedMode = "FUJIFILM-GFX100SII-07CE:hidden",
+            ),
+        )
+        assertNull(
+            CameraWifiPlan.parseMode("FUJIFILM-GFX100SII-07CE:hidden", "FUJIFILM-GFX100SII-07CE"),
+        )
+    }
+
+    @Test
+    fun `v2 remembered mode applies only to matching ssid`() {
+        val hidden = CameraWifiPlan.encodeMode("FUJIFILM-X-T3-0001", hidden = true)
         val visible = CameraWifiPlan.encodeMode("FUJIFILM-GFX100SII-07CE", hidden = false)
+        assertTrue(hidden.startsWith("v2:"))
+        assertTrue(visible.startsWith("v2:"))
+
+        assertTrue(
+            CameraWifiPlan.preferHidden(
+                ssid = "FUJIFILM-X-T3-0001",
+                passphrase = "secret",
+                visibleInScan = false,
+                rememberedMode = hidden,
+            ),
+        )
+        // A different SSID ignores another camera's remembered hidden mode and defaults to visible.
+        assertFalse(
+            CameraWifiPlan.preferHidden(
+                ssid = "FUJIFILM-GFX100SII-07CE",
+                passphrase = "secret",
+                visibleInScan = false,
+                rememberedMode = hidden,
+            ),
+        )
         assertFalse(
             CameraWifiPlan.preferHidden(
                 ssid = "FUJIFILM-GFX100SII-07CE",
@@ -31,23 +78,47 @@ class CameraWifiPlanTest {
                 rememberedMode = visible,
             ),
         )
-        // A different SSID ignores the old remembered visibility and falls back to passphrase presence.
-        assertTrue(
-            CameraWifiPlan.preferHidden(
-                ssid = "FUJIFILM-X100VI-1234",
-                passphrase = "secret",
-                visibleInScan = false,
-                rememberedMode = visible,
-            ),
+    }
+
+    @Test
+    fun `speculative wifi join reconciliation keeps matching scan and replaces changed credentials`() {
+        assertEquals(
+            CameraWifiPlan.SpeculativeAction.START_FRESH,
+            CameraWifiPlan.reconcileSpeculativeJoin(hasActiveJoin = false, sameCredentials = false),
         )
-        assertFalse(
-            CameraWifiPlan.preferHidden(
-                ssid = "FUJIFILM-OPEN",
-                passphrase = "",
-                visibleInScan = false,
-                rememberedMode = "",
-            ),
+        assertEquals(
+            CameraWifiPlan.SpeculativeAction.START_FRESH,
+            CameraWifiPlan.reconcileSpeculativeJoin(hasActiveJoin = false, sameCredentials = true),
         )
+        assertEquals(
+            CameraWifiPlan.SpeculativeAction.KEEP_SPECULATIVE,
+            CameraWifiPlan.reconcileSpeculativeJoin(hasActiveJoin = true, sameCredentials = true),
+        )
+        assertEquals(
+            CameraWifiPlan.SpeculativeAction.REPLACE_WITH_BLE,
+            CameraWifiPlan.reconcileSpeculativeJoin(hasActiveJoin = true, sameCredentials = false),
+        )
+    }
+
+    @Test
+    fun `fast list unsupported memory skips known incompatible camera addresses without affecting others`() {
+        val gfx = "68:E2:D1:20:F8:BF"
+        val xt5 = "AA:BB:CC:DD:EE:FF"
+
+        assertTrue(CameraWifiPlan.shouldUseFastList(settingEnabled = true, cameraAddress = gfx, unsupportedAddresses = ""))
+        assertFalse(CameraWifiPlan.shouldUseFastList(settingEnabled = false, cameraAddress = gfx, unsupportedAddresses = ""))
+
+        val stored1 = CameraWifiPlan.addUnsupportedAddress("", gfx)
+        assertEquals(gfx, stored1)
+        assertFalse(CameraWifiPlan.shouldUseFastList(settingEnabled = true, cameraAddress = gfx, unsupportedAddresses = stored1))
+        assertTrue(CameraWifiPlan.shouldUseFastList(settingEnabled = true, cameraAddress = xt5, unsupportedAddresses = stored1))
+
+        // Deduplicates repeated additions and supports multiple cameras.
+        assertEquals(stored1, CameraWifiPlan.addUnsupportedAddress(stored1, gfx))
+        val stored2 = CameraWifiPlan.addUnsupportedAddress(stored1, xt5)
+        assertFalse(CameraWifiPlan.shouldUseFastList(settingEnabled = true, cameraAddress = gfx, unsupportedAddresses = stored2))
+        assertFalse(CameraWifiPlan.shouldUseFastList(settingEnabled = true, cameraAddress = xt5, unsupportedAddresses = stored2))
+        assertTrue(CameraWifiPlan.shouldUseFastList(settingEnabled = true, cameraAddress = "", unsupportedAddresses = stored2))
     }
 
     @Test

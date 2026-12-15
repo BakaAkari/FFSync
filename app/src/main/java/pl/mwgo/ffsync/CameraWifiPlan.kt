@@ -11,10 +11,14 @@ internal object CameraWifiPlan {
      *
      * Priority:
      * 1. If the phone's recent Wi-Fi scan already sees [ssid], it is actively
-     *    beaconing, so requesting it as visible avoids hidden-probe overhead
-     *    and ColorOS/Android "incorrectly configured as hidden" penalties.
-     * 2. Otherwise honor the last mode that succeeded for this [ssid].
-     * 3. Fall back to hidden when a passphrase is present (legacy default).
+     *    beaconing, so always request visible (`false`).
+     * 2. Otherwise honor a v2 remembered mode for this [ssid] (legacy v1
+     *    `<ssid>:hidden` entries are ignored because Android connected despite
+     *    `mIsIncorrectlyConfiguredAsHidden=true` and poisoned the cache).
+     * 3. Default to visible (`false`): modern Fujifilm bodies (GFX100S II,
+     *    X100VI, X-T5, X-H2S) broadcast their SSID visibly, avoiding ~1.3–3.7 s
+     *    of hidden-probe scan penalties; older hidden-SSID bodies fall back to
+     *    `hidden = true` automatically on `onUnavailable()`.
      */
     fun preferHidden(
         ssid: String,
@@ -24,20 +28,67 @@ internal object CameraWifiPlan {
     ): Boolean {
         if (visibleInScan) return false
         parseMode(rememberedMode, ssid)?.let { return it }
-        return passphrase.isNotEmpty()
+        return false
     }
 
     fun encodeMode(ssid: String, hidden: Boolean): String =
-        if (ssid.isBlank()) "" else "$ssid:${if (hidden) MODE_HIDDEN else MODE_VISIBLE}"
+        if (ssid.isBlank()) "" else "$MODE_PREFIX$ssid:${if (hidden) MODE_HIDDEN else MODE_VISIBLE}"
 
     fun parseMode(stored: String, ssid: String): Boolean? {
         if (ssid.isBlank() || stored.isBlank()) return null
         return when (stored) {
-            "$ssid:$MODE_HIDDEN" -> true
-            "$ssid:$MODE_VISIBLE" -> false
+            "$MODE_PREFIX$ssid:$MODE_HIDDEN" -> true
+            "$MODE_PREFIX$ssid:$MODE_VISIBLE" -> false
             else -> null
         }
     }
+
+    /**
+     * Decides how to reconcile a freshly received BLE Wi-Fi reply with an
+     * optional speculative Wi-Fi pre-scan started while Bluetooth woke the AP.
+     */
+    enum class SpeculativeAction {
+        /** Already connected or actively scanning the exact same SSID/passphrase/BSSID. */
+        KEEP_SPECULATIVE,
+        /** Cancel any stale speculative scan and join the fresh BLE credentials. */
+        REPLACE_WITH_BLE,
+        /** No speculative scan is active; start a normal join with the BLE credentials. */
+        START_FRESH,
+    }
+
+    fun reconcileSpeculativeJoin(
+        hasActiveJoin: Boolean,
+        sameCredentials: Boolean,
+    ): SpeculativeAction = when {
+        !hasActiveJoin -> SpeculativeAction.START_FRESH
+        sameCredentials -> SpeculativeAction.KEEP_SPECULATIVE
+        else -> SpeculativeAction.REPLACE_WITH_BLE
+    }
+
+    /**
+     * Returns whether MTP `GetObjectPropValue (0x9803)` fast listing should be
+     * attempted for [cameraAddress]. Skips probing bodies already known to
+     * answer `0x2005`/`0x2006` or placeholder dates (~67 ms saved per connect).
+     */
+    fun shouldUseFastList(
+        settingEnabled: Boolean,
+        cameraAddress: String,
+        unsupportedAddresses: String,
+    ): Boolean {
+        if (!settingEnabled) return false
+        if (cameraAddress.isBlank()) return true
+        return cameraAddress !in parseAddressSet(unsupportedAddresses)
+    }
+
+    fun addUnsupportedAddress(existing: String, cameraAddress: String): String {
+        if (cameraAddress.isBlank()) return existing
+        val updated = LinkedHashSet(parseAddressSet(existing))
+        updated.add(cameraAddress)
+        return updated.joinToString(",")
+    }
+
+    private fun parseAddressSet(raw: String): Set<String> =
+        raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
     /**
      * Progressive PTP init timeout (ms). Immediately after Wi-Fi DHCP succeeds
@@ -53,7 +104,7 @@ internal object CameraWifiPlan {
     /**
      * Comparator for camera PTP worker jobs.
      *
-     * - Lower [priority] value always wins (URGENT < PREVIEW < IMPORT).
+     * - Lower [priority] value always wins (URGENT < PREVIEW < IMPORT < BACKFILL).
      * - For PREVIEW jobs, newer [batch] (e.g. the viewport just scrolled to)
      *   runs ahead of older batches, while within the same batch lower [rank]
      *   (top-left tile before bottom-right tile) runs first.
@@ -122,6 +173,7 @@ internal object CameraWifiPlan {
         }
     }
 
+    private const val MODE_PREFIX = "v2:"
     private const val MODE_HIDDEN = "hidden"
     private const val MODE_VISIBLE = "visible"
     private const val CROP_TOLERANCE_PX = 2

@@ -277,7 +277,12 @@ class CameraLinkService : Service() {
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: android.bluetooth.BluetoothGattDescriptor, status: Int) {
-            main.post { done() }
+            main.post {
+                if (status == BluetoothGatt.GATT_SUCCESS && descriptor.characteristic.uuid == FujifilmGeo.AP_STATE) {
+                    apStateSubscribed = true
+                }
+                done()
+            }
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
@@ -321,6 +326,8 @@ class CameraLinkService : Service() {
     private fun prepare() {
         prefs.cameraLastSeen = System.currentTimeMillis()
         introduce()
+        // Pre-subscribe to AP_STATE once on connect so startWifi() can fire FUNCTION_LAUNCH_REQUEST immediately.
+        characteristic(FujifilmGeo.AP_STATE)?.let { enqueue { subscribe(it) } }
         CameraPhotos.forgetFailure()
         // Found: the foreground search has nothing left to do.
         CameraAutoConnect.stop()
@@ -355,6 +362,7 @@ class CameraLinkService : Service() {
     data class Wifi(val ssid: String, val passphrase: String, val bssid: String)
 
     private var wifiWanted: ((Wifi?) -> Unit)? = null
+    private var apStateSubscribed = false
     private var launchAttempts = 0
     private var wifiSsid = ""
     private var wifiPassphrase = ""
@@ -374,7 +382,7 @@ class CameraLinkService : Service() {
         wifiWanted = result
         main.postDelayed(wifiTimeout, WIFI_TIMEOUT_MS)
         Diagnostics.note("Asking ${prefs.cameraName} over Bluetooth to start its Wi-Fi")
-        enqueue { subscribe(state) }
+        if (!apStateSubscribed) enqueue { subscribe(state) }
         launchAttempts = 0
         enqueue { write(launch, FujifilmGeo.shutter(FujifilmGeo.FUNCTION_IN_CAMERA_VIEWING)) }
     }
@@ -655,6 +663,7 @@ class CameraLinkService : Service() {
         val wasConnected = connected
         main.removeCallbacks(connectTimeout)
         connected = false
+        apStateSubscribed = false
         // The camera is gone: a held bulb cannot be let go from here any more.
         if (sequence.running) sequence.stop(ShutterSequence.FinishReason.DISCONNECTED)
         syncingNow = false
