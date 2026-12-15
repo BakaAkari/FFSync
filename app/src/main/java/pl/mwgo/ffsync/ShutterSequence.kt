@@ -253,7 +253,8 @@ object NdCalculator {
     )
 
     val ND_STOPS: List<NdStop> = listOf(
-        NdStop("ND8", 3), NdStop("ND64", 6), NdStop("ND1000", 10), NdStop("ND4000", 12), NdStop("ND32K", 15),
+        NdStop("ND8", 3), NdStop("ND16", 4), NdStop("ND64", 6),
+        NdStop("ND1000", 10), NdStop("ND4000", 12), NdStop("ND32K", 15),
     )
 
     fun exposureSeconds(baseSeconds: Double, stops: Int): Double = baseSeconds * 2.0.pow(stops)

@@ -136,7 +136,7 @@ class ShutterSequenceTest {
         assertEquals(16, NdCalculator.BASE_SPEEDS.size)
         assertEquals("1/30s", NdCalculator.BASE_SPEEDS[5].label)
         assertTrue(NdCalculator.BASE_SPEEDS.zipWithNext().all { (a, b) -> a.seconds < b.seconds })
-        assertEquals(listOf(3, 6, 10, 12, 15), NdCalculator.ND_STOPS.map { it.stops })
+        assertEquals(listOf(3, 4, 6, 10, 12, 15), NdCalculator.ND_STOPS.map { it.stops })
     }
 
     @Test

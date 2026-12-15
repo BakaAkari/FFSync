@@ -317,7 +317,7 @@
     <string name="pro_label_shots">Frames</string>
     <string name="pro_label_frame_exposure">Per-frame exposure (bulb)</string>
     <string name="pro_none">None</string>
-    <string name="pro_in_camera">In-camera</string>
+    <string name="pro_in_camera">Camera</string>
     <string name="pro_shots_count">%1$d</string>
     <string name="pro_infinite">∞</string>
     <string name="pro_decrease">Less</string>
@@ -330,7 +330,8 @@
     <string name="pro_preview_bulb_delay">Held open for %1$s after a %2$s pre-delay</string>
     <string name="pro_preview_interval">Every %1$s · %2$d frames · about %3$s</string>
     <string name="pro_preview_interval_endless">Every %1$s · endless, until stopped</string>
-    <string name="pro_interval_padded">Interval raised to %1$s: exposure + 2s for the camera to write</string>
+    <string name="pro_interval_padded">Interval synced to %1$s (exposure + 2s write buffer)</string>
+    <string name="pro_interval_min_hint">With %1$s exposure, interval needs at least %2$s</string>
     <string name="pro_phase_countdown">COUNTDOWN</string>
     <string name="pro_phase_predelay">PRE-DELAY</string>
     <string name="pro_phase_exposing">EXPOSING</string>
@@ -345,9 +346,15 @@
     <string name="pro_finished_wifi">Stopped for Wi-Fi · %1$d shot(s) done</string>
     <string name="pro_nd_title">ND long exposure</string>
     <string name="pro_nd_base">Metered shutter</string>
+    <string name="pro_label_nd_filter">ND filter</string>
+    <string name="pro_nd_stops">%1$d stops</string>
+    <string name="pro_nd_expand">Expand ▾</string>
+    <string name="pro_nd_collapse">Hide ▴</string>
     <string name="pro_nd_result">%1$s + %2$s → %3$s</string>
-    <string name="pro_nd_result_capped">%1$s + %2$s → %3$s (bulb max 1h)</string>
-    <string name="pro_nd_fill">Fill bulb</string>
+    <string name="pro_nd_result_capped">%1$s + %2$s → %3$s (max 1h)</string>
+    <string name="pro_nd_target">Calculated %1$s</string>
+    <string name="pro_nd_target_capped">Calculated %1$s (bulb max 1h)</string>
+    <string name="pro_nd_fill">Apply to Bulb</string>
     <string name="pro_nd_filled">Bulb set to %1$s</string>
     <string name="pro_stop_release">Stop now and release the shutter</string>
     <string name="pro_start_timer">Start self-timer</string>

@@ -140,7 +140,7 @@ class Prefs(context: Context) {
         set(value) = prefs.edit().putInt(KEY_PRO_ND_BASE, value).apply()
 
     var proNdStop: Int
-        get() = prefs.getInt(KEY_PRO_ND_STOP, 2)
+        get() = prefs.getInt(KEY_PRO_ND_STOP, 3)
         set(value) = prefs.edit().putInt(KEY_PRO_ND_STOP, value).apply()
 
     // endregion

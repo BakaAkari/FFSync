@@ -2,6 +2,10 @@ package pl.mwgo.ffsync
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
@@ -33,11 +37,14 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
     private var delay = prefs.proDelay.coerceIn(1, ShutterSequence.MAX_DELAY_SEC)
     private var bulbDelay = prefs.proBulbDelay.coerceIn(0, ShutterSequence.MAX_DELAY_SEC)
     private var bulbSec = prefs.proBulbSec.coerceIn(1, ShutterSequence.MAX_EXPOSURE_SEC)
-    private var intervalSec = prefs.proIntervalSec.coerceIn(ShutterSequence.MIN_INTERVAL_SEC, ShutterSequence.MAX_INTERVAL_SEC)
+    private var frameSec = prefs.proIntervalBulbSec.coerceIn(0, ShutterSequence.MAX_INTERVAL_SEC - ShutterSequence.INTERVAL_PAD_SEC)
+    private var intervalSec = prefs.proIntervalSec.coerceIn(minIntervalForFrame(), ShutterSequence.MAX_INTERVAL_SEC)
     private var shotCount = prefs.proShotCount.coerceIn(0, ShutterSequence.MAX_SHOTS)
-    private var frameSec = prefs.proIntervalBulbSec.coerceIn(0, ShutterSequence.MAX_EXPOSURE_SEC)
     private var ndBase = prefs.proNdBase.coerceIn(NdCalculator.BASE_SPEEDS.indices)
     private var ndStop = prefs.proNdStop.coerceIn(NdCalculator.ND_STOPS.indices)
+    private var ndExpanded = false
+    private var intervalHintText: String? = null
+    private val ndTiles = mutableListOf<Triple<LinearLayout, TextView, TextView>>()
 
     init {
         dialog.setContentView(views.root)
@@ -49,16 +56,39 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
         views.modeInterval.setOnClickListener { chooseMode(Mode.INTERVAL) }
         stepper(views.timerStepper) { up -> delay = ShutterSequence.stepDelay(delay, up) }
         stepper(views.bulbStepper) { up -> bulbSec = ShutterSequence.stepBulb(bulbSec, up) }
-        stepper(views.intervalStepper) { up -> intervalSec = ShutterSequence.stepInterval(intervalSec, up) }
+        stepper(views.intervalStepper) { up ->
+            val stepped = ShutterSequence.stepInterval(intervalSec, up)
+            val floor = minIntervalForFrame()
+            if (!up && stepped < floor) {
+                intervalSec = floor
+                intervalHintText = context.getString(
+                    R.string.pro_interval_min_hint,
+                    NdCalculator.formatExposure(frameSec),
+                    NdCalculator.formatExposure(floor),
+                )
+            } else {
+                intervalSec = maxOf(stepped, floor)
+                intervalHintText = null
+            }
+        }
         stepper(views.shotStepper) { up -> shotCount = ShutterSequence.stepShots(shotCount, up) }
         stepper(views.ndBaseStepper) { up ->
             ndBase = (ndBase + if (up) 1 else -1).coerceIn(NdCalculator.BASE_SPEEDS.indices)
         }
+        views.ndToggle.setOnClickListener {
+            ndExpanded = !ndExpanded
+            refresh()
+            if (ndExpanded) {
+                views.controlsScroll.post { views.controlsScroll.smoothScrollTo(0, views.ndCard.bottom) }
+            }
+        }
         views.ndFill.setOnClickListener {
             bulbSec = ndSeconds()
+            ndExpanded = false
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             Toast.makeText(context, context.getString(R.string.pro_nd_filled, NdCalculator.formatExposure(bulbSec)), Toast.LENGTH_SHORT).show()
             changed()
+            views.controlsScroll.post { views.controlsScroll.smoothScrollTo(0, 0) }
         }
         views.primaryAction.setOnClickListener { act(it) }
         refresh()
@@ -68,9 +98,14 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
 
     fun dismiss() = dialog.dismiss()
 
+    private fun minIntervalForFrame(): Int =
+        if (frameSec > 0) frameSec + ShutterSequence.INTERVAL_PAD_SEC else ShutterSequence.MIN_INTERVAL_SEC
+
     private fun chooseMode(chosen: Mode) {
         if (CameraLinkService.currentSequenceState() is State.Running) return
         mode = chosen
+        intervalHintText = null
+        views.controlsScroll.scrollTo(0, 0)
         changed()
     }
 
@@ -143,7 +178,8 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
                 tab.alpha = if (running == null || on) 1f else DISABLED_ALPHA
             }
 
-        // While a run goes on only its readout and the stop are left.
+        // While a run goes on only its readout and the stop remain.
+        views.controlsScroll.visibility = visibleIf(running == null)
         views.timerPanel.visibility = visibleIf(running == null && shownMode == Mode.SELF_TIMER)
         views.bulbPanel.visibility = visibleIf(running == null && shownMode == Mode.BULB)
         views.intervalPanel.visibility = visibleIf(running == null && shownMode == Mode.INTERVAL)
@@ -240,25 +276,30 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
                 views.timerStepper.stepValue.text = NdCalculator.formatExposure(delay)
             }
             Mode.BULB -> {
+                presets(views.bulbPresets, BULB_PRESETS.map { it to NdCalculator.formatExposure(it).replace(" 00s", "") }, bulbSec) { bulbSec = it }
+                views.bulbStepper.stepValue.text = NdCalculator.formatExposure(bulbSec)
                 presets(
                     views.bulbDelayPresets,
                     BULB_DELAY_PRESETS.map { it to if (it == 0) context.getString(R.string.pro_none) else "${it}s" },
                     bulbDelay,
                 ) { bulbDelay = it }
-                presets(views.bulbPresets, BULB_PRESETS.map { it to NdCalculator.formatExposure(it).replace(" 00s", "") }, bulbSec) { bulbSec = it }
-                views.bulbStepper.stepValue.text = NdCalculator.formatExposure(bulbSec)
-                val base = NdCalculator.BASE_SPEEDS[ndBase]
-                val nd = NdCalculator.ND_STOPS[ndStop]
-                views.ndBaseStepper.stepValue.text = base.label
-                val raw = NdCalculator.exposureSeconds(base.seconds, nd.stops)
-                views.ndResult.text = context.getString(
-                    if (raw > ShutterSequence.MAX_EXPOSURE_SEC) R.string.pro_nd_result_capped else R.string.pro_nd_result,
-                    base.label, nd.label, NdCalculator.formatExposure(raw),
-                )
-                presets(views.ndPresets, NdCalculator.ND_STOPS.mapIndexed { index, stop -> index to stop.label }, ndStop) { ndStop = it }
+                showNdCalculator()
             }
             Mode.INTERVAL -> {
-                presets(views.intervalPresets, INTERVAL_PRESETS.map { it to "${it}s" }, intervalSec) { intervalSec = it }
+                presets(views.intervalPresets, INTERVAL_PRESETS.map { it to "${it}s" }, intervalSec) { chosen ->
+                    val floor = minIntervalForFrame()
+                    if (chosen < floor) {
+                        intervalSec = floor
+                        intervalHintText = context.getString(
+                            R.string.pro_interval_min_hint,
+                            NdCalculator.formatExposure(frameSec),
+                            NdCalculator.formatExposure(floor),
+                        )
+                    } else {
+                        intervalSec = chosen
+                        intervalHintText = null
+                    }
+                }
                 views.intervalStepper.stepValue.text = NdCalculator.formatExposure(intervalSec)
                 presets(
                     views.shotPresets,
@@ -270,19 +311,120 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
                     views.frameExposurePresets,
                     FRAME_PRESETS.map { it to if (it == 0) context.getString(R.string.pro_in_camera) else "${it}s" },
                     frameSec,
-                ) { frameSec = it }
-                val effective = plan().intervalSec
-                views.intervalNote.visibility = visibleIf(effective != intervalSec)
-                views.intervalNote.text = context.getString(R.string.pro_interval_padded, NdCalculator.formatExposure(effective))
+                ) { chosen ->
+                    frameSec = chosen
+                    val floor = minIntervalForFrame()
+                    if (chosen > 0 && intervalSec < floor) {
+                        intervalSec = floor
+                        intervalHintText = context.getString(R.string.pro_interval_padded, NdCalculator.formatExposure(floor))
+                    } else {
+                        intervalHintText = null
+                    }
+                }
+                val hint = intervalHintText
+                views.intervalNote.visibility = visibleIf(hint != null)
+                if (hint != null) views.intervalNote.text = hint
             }
         }
     }
 
-    /** Fills [row] with equal pills once, then only lights the one matching [selected]. */
+    private fun showNdCalculator() {
+        val base = NdCalculator.BASE_SPEEDS[ndBase]
+        val nd = NdCalculator.ND_STOPS[ndStop]
+        val raw = NdCalculator.exposureSeconds(base.seconds, nd.stops)
+        val capped = raw > ShutterSequence.MAX_EXPOSURE_SEC
+        val formattedRaw = NdCalculator.formatExposure(raw)
+
+        views.ndSummary.text = context.getString(
+            if (capped) R.string.pro_nd_result_capped else R.string.pro_nd_result,
+            base.label, nd.label, formattedRaw,
+        )
+        views.ndToggleLabel.setText(if (ndExpanded) R.string.pro_nd_collapse else R.string.pro_nd_expand)
+        views.ndBody.visibility = visibleIf(ndExpanded)
+        if (!ndExpanded) return
+
+        views.ndBaseStepper.stepValue.text = base.label
+        views.ndResult.text = context.getString(
+            if (capped) R.string.pro_nd_target_capped else R.string.pro_nd_target,
+            formattedRaw,
+        )
+        ensureNdGrid()
+        ndTiles.forEachIndexed { index, (tile, title, sub) ->
+            val on = index == ndStop
+            tile.setBackgroundResource(if (on) R.drawable.bg_studio_pill_emerald else R.drawable.bg_studio_pill)
+            title.setTextColor(color(if (on) R.color.studio_emerald else R.color.studio_text_primary))
+            sub.setTextColor(color(if (on) R.color.studio_emerald else R.color.studio_text_secondary))
+        }
+    }
+
+    /** Symmetric 3x2 grid of dual-line ND filter tiles (label + stops), fixed height, never clips or shifts. */
+    private fun ensureNdGrid() {
+        if (ndTiles.size == NdCalculator.ND_STOPS.size) return
+        views.ndGrid.removeAllViews()
+        ndTiles.clear()
+        val gap = dp(ND_GAP_DP)
+        val tileHeight = dp(ND_TILE_HEIGHT_DP)
+        NdCalculator.ND_STOPS.chunked(ND_COLUMNS).forEachIndexed { rowIndex, rowStops ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isBaselineAligned = false
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            rowStops.forEachIndexed { colIndex, stop ->
+                val stopIndex = rowIndex * ND_COLUMNS + colIndex
+                val title = TextView(context).apply {
+                    text = stop.label
+                    typeface = Typeface.MONOSPACE
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    fontFeatureSettings = "tnum"
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val sub = TextView(context).apply {
+                    text = context.getString(R.string.pro_nd_stops, stop.stops)
+                    typeface = Typeface.SANS_SERIF
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val tile = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                    addView(title, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    addView(sub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(2)
+                    })
+                    setOnClickListener {
+                        ndStop = stopIndex
+                        changed()
+                    }
+                }
+                row.addView(tile, LinearLayout.LayoutParams(0, tileHeight, 1f).apply {
+                    if (colIndex > 0) marginStart = gap
+                })
+                ndTiles += Triple(tile, title, sub)
+            }
+            views.ndGrid.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                if (rowIndex > 0) topMargin = gap
+            })
+        }
+    }
+
+    /** Fills [row] with equal fixed-height pills once, then only lights the one matching [selected]. */
     private fun presets(row: LinearLayout, items: List<Pair<Int, String>>, selected: Int, choose: (Int) -> Unit) {
         if (row.childCount != items.size) {
             row.removeAllViews()
-            val gap = (PRESET_GAP_DP * context.resources.displayMetrics.density).toInt()
+            row.isBaselineAligned = false
+            val gap = dp(PRESET_GAP_DP)
+            val height = dp(PRESET_HEIGHT_DP)
             items.forEachIndexed { index, (value, label) ->
                 val pill = TextView(context, null, 0, R.style.StudioPreset).apply {
                     text = label
@@ -292,7 +434,7 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
                         changed()
                     }
                 }
-                row.addView(pill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                row.addView(pill, LinearLayout.LayoutParams(0, height, 1f).apply {
                     if (index > 0) marginStart = gap
                 })
             }
@@ -333,8 +475,10 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
         button.backgroundTintList = ColorStateList.valueOf(color(background))
         button.setTextColor(color(foreground))
         button.strokeColor = ColorStateList.valueOf(color(R.color.studio_border))
-        button.strokeWidth = if (enabled) 0 else context.resources.displayMetrics.density.toInt()
+        button.strokeWidth = if (enabled) 0 else dp(1)
     }
+
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
     private fun color(@ColorRes id: Int) = ContextCompat.getColor(context, id)
 
@@ -344,8 +488,12 @@ class ProShutterSheet(private val context: Context, onDismiss: () -> Unit) {
         private const val DISABLED_ALPHA = 0.4f
         private const val PROGRESS_MAX = 1000
         private const val PRESET_GAP_DP = 6
+        private const val PRESET_HEIGHT_DP = 40
+        private const val ND_COLUMNS = 3
+        private const val ND_GAP_DP = 8
+        private const val ND_TILE_HEIGHT_DP = 52
         private val TIMER_PRESETS = listOf(2, 5, 10, 20)
-        private val BULB_DELAY_PRESETS = listOf(0, 2, 5)
+        private val BULB_DELAY_PRESETS = listOf(0, 2, 5, 10)
         private val BULB_PRESETS = listOf(15, 30, 60, 120, 240)
         private val INTERVAL_PRESETS = listOf(3, 5, 10, 30)
         private val SHOT_PRESETS = listOf(10, 30, 60, 120, 0)

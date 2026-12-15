@@ -1,22 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The pro shutter sheet: three modes over one live readout, each mode's own
-    controls, and one action at the foot. The preset rows are filled from the
-    code; while a run goes on only the readout and the stop remain.
+    The pro shutter sheet: pinned header + mode tabs + live readout on top,
+    scrollable mode controls in the middle, and a pinned start/stop action bar
+    at the foot so the primary trigger never scrolls off-screen.
 -->
-<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content">
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
 
+    <!-- Pinned top: handle, title/BLE status, mode tabs, compact live readout. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:paddingHorizontal="20dp"
         android:paddingTop="10dp"
-        android:paddingBottom="20dp">
+        android:paddingBottom="10dp">
 
         <View
             android:layout_width="36dp"
@@ -27,7 +29,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -54,9 +56,10 @@
         <LinearLayout
             android:id="@+id/modeTabs"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginTop="16dp"
+            android:layout_height="42dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/bg_studio_segment"
+            android:baselineAligned="false"
             android:orientation="horizontal"
             android:padding="3dp">
 
@@ -76,15 +79,15 @@
                 android:text="@string/pro_mode_interval" />
         </LinearLayout>
 
-        <!-- The hero readout: the plan before a run, the live clock during one. -->
+        <!-- Compact hero readout: plan summary before a run, live clock during one. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="12dp"
             android:background="@drawable/bg_studio_panel"
             android:orientation="vertical"
-            android:paddingHorizontal="18dp"
-            android:paddingVertical="16dp">
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
 
             <TextView
                 android:id="@+id/readoutLabel"
@@ -101,12 +104,13 @@
                 android:id="@+id/readoutClock"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="2dp"
                 android:fontFamily="monospace"
                 android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
                 android:maxLines="1"
                 android:textColor="@color/studio_text_primary"
-                android:textSize="36sp"
+                android:textSize="32sp"
                 android:textStyle="bold"
                 tools:text="00:30" />
 
@@ -126,197 +130,295 @@
                 android:id="@+id/readoutDetail"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:fontFamily="monospace"
                 android:fontFeatureSettings="tnum"
                 android:textColor="@color/studio_text_secondary"
                 android:textSize="12sp"
                 tools:text="@string/pro_preview_bulb" />
         </LinearLayout>
+    </LinearLayout>
 
-        <!-- Self-timer. -->
+    <!-- Scrollable middle: mode-specific controls ordered Primary -> Secondary -> Auxiliary. -->
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/controlsScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fillViewport="false">
+
         <LinearLayout
-            android:id="@+id/timerPanel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <TextView
-                style="@style/StudioSheetLabel"
-                android:text="@string/pro_label_delay" />
-
-            <LinearLayout
-                android:id="@+id/timerPresets"
-                style="@style/StudioPresetRow" />
-
-            <include
-                android:id="@+id/timerStepper"
-                layout="@layout/include_pro_stepper" />
-        </LinearLayout>
-
-        <!-- Bulb. -->
-        <LinearLayout
-            android:id="@+id/bulbPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:visibility="gone">
+            android:paddingHorizontal="20dp"
+            android:paddingBottom="10dp">
 
-            <TextView
-                style="@style/StudioSheetLabel"
-                android:text="@string/pro_label_predelay" />
-
+            <!-- Self-timer. -->
             <LinearLayout
-                android:id="@+id/bulbDelayPresets"
-                style="@style/StudioPresetRow" />
-
-            <TextView
-                style="@style/StudioSheetLabel"
-                android:text="@string/pro_label_exposure" />
-
-            <LinearLayout
-                android:id="@+id/bulbPresets"
-                style="@style/StudioPresetRow" />
-
-            <include
-                android:id="@+id/bulbStepper"
-                layout="@layout/include_pro_stepper" />
-
-            <!-- The ND calculator, its result one tap from the bulb time. -->
-            <LinearLayout
+                android:id="@+id/timerPanel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/bg_studio_inset"
-                android:orientation="vertical"
-                android:padding="14dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="@string/pro_nd_title"
-                            android:textColor="@color/studio_text_primary"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/ndResult"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:fontFamily="monospace"
-                            android:fontFeatureSettings="tnum"
-                            android:textColor="@color/studio_emerald"
-                            android:textSize="13sp"
-                            tools:text="1/30s + ND1000 → 34s" />
-                    </LinearLayout>
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/ndFill"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="wrap_content"
-                        android:layout_height="40dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:minWidth="0dp"
-                        android:paddingHorizontal="14dp"
-                        android:text="@string/pro_nd_fill"
-                        android:textColor="@color/studio_bg"
-                        android:textSize="13sp"
-                        app:backgroundTint="@color/studio_emerald" />
-                </LinearLayout>
+                android:orientation="vertical">
 
                 <TextView
                     style="@style/StudioSheetLabel"
-                    android:layout_marginTop="12dp"
-                    android:layout_marginBottom="0dp"
-                    android:text="@string/pro_nd_base" />
-
-                <include
-                    android:id="@+id/ndBaseStepper"
-                    layout="@layout/include_pro_stepper" />
+                    android:layout_marginTop="4dp"
+                    android:text="@string/pro_label_delay" />
 
                 <LinearLayout
-                    android:id="@+id/ndPresets"
-                    style="@style/StudioPresetRow"
-                    android:layout_marginTop="10dp" />
+                    android:id="@+id/timerPresets"
+                    style="@style/StudioPresetRow" />
+
+                <include
+                    android:id="@+id/timerStepper"
+                    layout="@layout/include_pro_stepper" />
+            </LinearLayout>
+
+            <!-- Bulb: 1) Exposure duration, 2) Pre-delay, 3) Collapsible ND calculator. -->
+            <LinearLayout
+                android:id="@+id/bulbPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    style="@style/StudioSheetLabel"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/pro_label_exposure" />
+
+                <LinearLayout
+                    android:id="@+id/bulbPresets"
+                    style="@style/StudioPresetRow" />
+
+                <include
+                    android:id="@+id/bulbStepper"
+                    layout="@layout/include_pro_stepper" />
+
+                <TextView
+                    style="@style/StudioSheetLabel"
+                    android:text="@string/pro_label_predelay" />
+
+                <LinearLayout
+                    android:id="@+id/bulbDelayPresets"
+                    style="@style/StudioPresetRow" />
+
+                <!-- Collapsible ND calculator: summary row always visible; Input -> Filter -> Apply inside. -->
+                <LinearLayout
+                    android:id="@+id/ndCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_studio_inset"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/ndToggle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:minHeight="56dp"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="10dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/pro_nd_title"
+                                android:textColor="@color/studio_text_primary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/ndSummary"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:fontFamily="monospace"
+                                android:fontFeatureSettings="tnum"
+                                android:maxLines="1"
+                                android:textColor="@color/studio_emerald"
+                                android:textSize="12sp"
+                                tools:text="1/30s + ND1000 → 34s" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/ndToggleLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_studio_pill"
+                            android:fontFamily="sans-serif"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="5dp"
+                            android:text="@string/pro_nd_expand"
+                            android:textColor="@color/studio_text_secondary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/ndBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="14dp"
+                        android:paddingBottom="14dp"
+                        android:visibility="gone"
+                        tools:visibility="visible">
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/studio_border" />
+
+                        <TextView
+                            style="@style/StudioSheetLabel"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="0dp"
+                            android:text="@string/pro_nd_base" />
+
+                        <include
+                            android:id="@+id/ndBaseStepper"
+                            layout="@layout/include_pro_stepper" />
+
+                        <TextView
+                            style="@style/StudioSheetLabel"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="8dp"
+                            android:text="@string/pro_label_nd_filter" />
+
+                        <!-- Filled programmatically as a symmetric 3x2 grid of dual-line ND tiles. -->
+                        <LinearLayout
+                            android:id="@+id/ndGrid"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/ndResult"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:layout_weight="1"
+                                android:fontFamily="monospace"
+                                android:fontFeatureSettings="tnum"
+                                android:textColor="@color/studio_emerald"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                tools:text="Calculated 34s" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/ndFill"
+                                style="@style/Widget.Material3.Button"
+                                android:layout_width="wrap_content"
+                                android:layout_height="40dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minWidth="0dp"
+                                android:paddingHorizontal="16dp"
+                                android:text="@string/pro_nd_fill"
+                                android:textColor="@color/studio_bg"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/studio_emerald"
+                                app:cornerRadius="12dp" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Timelapse: 1) Interval, 2) Frame count, 3) Per-frame exposure. -->
+            <LinearLayout
+                android:id="@+id/intervalPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    style="@style/StudioSheetLabel"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/pro_label_interval" />
+
+                <LinearLayout
+                    android:id="@+id/intervalPresets"
+                    style="@style/StudioPresetRow" />
+
+                <include
+                    android:id="@+id/intervalStepper"
+                    layout="@layout/include_pro_stepper" />
+
+                <TextView
+                    style="@style/StudioSheetLabel"
+                    android:text="@string/pro_label_shots" />
+
+                <LinearLayout
+                    android:id="@+id/shotPresets"
+                    style="@style/StudioPresetRow" />
+
+                <include
+                    android:id="@+id/shotStepper"
+                    layout="@layout/include_pro_stepper" />
+
+                <TextView
+                    style="@style/StudioSheetLabel"
+                    android:text="@string/pro_label_frame_exposure" />
+
+                <LinearLayout
+                    android:id="@+id/frameExposurePresets"
+                    style="@style/StudioPresetRow" />
+
+                <TextView
+                    android:id="@+id/intervalNote"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/studio_amber"
+                    android:textSize="12sp"
+                    android:visibility="gone"
+                    tools:text="@string/pro_interval_padded"
+                    tools:visibility="visible" />
             </LinearLayout>
         </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
 
-        <!-- Timelapse. -->
-        <LinearLayout
-            android:id="@+id/intervalPanel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <TextView
-                style="@style/StudioSheetLabel"
-                android:text="@string/pro_label_interval" />
-
-            <LinearLayout
-                android:id="@+id/intervalPresets"
-                style="@style/StudioPresetRow" />
-
-            <include
-                android:id="@+id/intervalStepper"
-                layout="@layout/include_pro_stepper" />
-
-            <TextView
-                style="@style/StudioSheetLabel"
-                android:text="@string/pro_label_shots" />
-
-            <LinearLayout
-                android:id="@+id/shotPresets"
-                style="@style/StudioPresetRow" />
-
-            <include
-                android:id="@+id/shotStepper"
-                layout="@layout/include_pro_stepper" />
-
-            <TextView
-                style="@style/StudioSheetLabel"
-                android:text="@string/pro_label_frame_exposure" />
-
-            <LinearLayout
-                android:id="@+id/frameExposurePresets"
-                style="@style/StudioPresetRow" />
-
-            <TextView
-                android:id="@+id/intervalNote"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:textColor="@color/studio_amber"
-                android:textSize="12sp"
-                android:visibility="gone"
-                tools:text="@string/pro_interval_padded"
-                tools:visibility="visible" />
-        </LinearLayout>
+    <!-- Pinned bottom action bar. -->
+    <LinearLayout
+        android:id="@+id/footerBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="18dp">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/primaryAction"
             style="@style/Widget.Material3.Button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:minHeight="56dp"
+            android:minHeight="54dp"
             android:textSize="15sp"
             android:textStyle="bold"
             app:cornerRadius="16dp"
             tools:text="@string/pro_start_bulb" />
     </LinearLayout>
-</androidx.core.widget.NestedScrollView>
+</LinearLayout>
