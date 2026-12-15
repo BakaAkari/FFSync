@@ -566,6 +566,15 @@ object CameraPhotos {
         dropped.forEach { it.second() }
     }
 
+    /**
+     * Releases the camera's Wi-Fi immediately when no download or recovery is active,
+     * so leaving the gallery back to Remote Shutter wakes the camera and re-arms Bluetooth
+     * right away without waiting for the rest timer.
+     */
+    fun closeIfIdle() {
+        if (!downloading && transfers == 0 && !recovering) close()
+    }
+
     private val stalled = Runnable { fail(appContext?.getString(R.string.photos_wifi_failed) ?: "") }
 
     /**
@@ -736,6 +745,9 @@ object CameraPhotos {
         }
         return (onCamera + onlyHere).sortedByDescending { it.taken }
     }
+
+    /** Keys previously deleted on this phone so [importNew] will skip them. */
+    fun skippedKeys(context: Context): Set<String> = History(context.applicationContext).skipped()
 
     /**
      * Imports every picture on the camera that was never imported, newest first.
@@ -1551,7 +1563,7 @@ object CameraPhotos {
     private const val SAVED_JOIN_TIMEOUT_MS = 60_000
     private const val CONNECT_WINDOW_MS = 30_000L
     private const val REST_MS = 10_000L
-    private const val HELD_REST_MS = 30_000L
+    private const val HELD_REST_MS = 90_000L
     private const val LISTING_FILE = "camera-listing.json"
     private const val SYNCS_FILE = "camera-syncs.json"
     private const val SYNCS_KEPT = 3

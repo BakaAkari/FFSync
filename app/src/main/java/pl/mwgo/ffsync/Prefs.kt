@@ -89,6 +89,11 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_OPEN_GALLERY_FIRST, false)
         set(value) = prefs.edit().putBoolean(KEY_OPEN_GALLERY_FIRST, value).apply()
 
+    /** Whether opening the gallery automatically joins the camera's Wi-Fi for fast preview browsing; on by default. */
+    var galleryAutoConnect: Boolean
+        get() = prefs.getBoolean(KEY_GALLERY_AUTO_CONNECT, true)
+        set(value) = prefs.edit().putBoolean(KEY_GALLERY_AUTO_CONNECT, value).apply()
+
     /** Whether deleting in the gallery deletes the camera card's original too; off, the card is protected. */
     var cameraDeleteAllowed: Boolean
         get() = prefs.getBoolean(KEY_CAMERA_DELETE_ALLOWED, false)
@@ -177,6 +182,7 @@ class Prefs(context: Context) {
         }
 
         private const val KEY_OPEN_GALLERY_FIRST = "openGalleryFirst"
+        private const val KEY_GALLERY_AUTO_CONNECT = "galleryAutoConnect"
         private const val KEY_CAMERA_DELETE_ALLOWED = "cameraDeleteAllowed"
         private const val KEY_CAMERA_ENABLED = "cameraEnabled"
         private const val KEY_MEDIA_READ_ASKED = "mediaReadAsked"

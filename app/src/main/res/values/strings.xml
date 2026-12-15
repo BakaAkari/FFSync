@@ -194,6 +194,8 @@
     <string name="photos_selection_stop">Stop downloading the selected photos</string>
     <string name="camera_gallery_first_switch">Open gallery on launch</string>
     <string name="camera_gallery_first_explanation">Go straight to the photo grid when opening the app; the back arrow in the gallery bar returns to the home screen.</string>
+    <string name="camera_gallery_auto_connect_switch">Auto-connect camera in gallery</string>
+    <string name="camera_gallery_auto_connect_explanation">Automatically joins the camera\'s Wi-Fi in fast preview mode when you open the gallery, so camera photos appear right away without downloading full originals. Returning to Home releases Wi-Fi immediately.</string>
     <string name="camera_delete_switch">Also delete from camera card</string>
     <string name="camera_delete_explanation">Off by default to protect originals on the camera card: deleting in the gallery only moves the phone copy to trash. Turn on to permanently delete from the camera card too.</string>
     <string name="photos_nav_shutter">Remote shutter</string>
@@ -208,6 +210,9 @@
     <string name="photos_link_connecting">Connecting…</string>
     <string name="photos_link_connected">Connected</string>
     <string name="photos_link_reconnecting">Reconnecting…</string>
+    <string name="photos_link_import_count">Import %1$d</string>
+    <string name="photos_link_disconnected_toast">Disconnected from camera Wi-Fi</string>
+    <string name="photos_cancel_connect">Cancel connection</string>
     <string name="photos_full_download">Download original</string>
     <string name="photos_full_download_size">Download original · %1$s</string>
     <string name="photos_full_downloading">Original · %1$s</string>
@@ -256,7 +261,8 @@
     <string name="status_searching">Searching</string>
     <string name="camera_state_searching">Searching for camera…</string>
     <string name="studio_detail_searching">Scanning nearby Bluetooth, connects automatically</string>
-    <string name="photos_empty_hint">With the camera on, Bluetooth keeps its location in sync. Tap below to join the camera\'s Wi-Fi and bring the photos over.</string>
+    <string name="photos_empty_hint">With the camera on, opening the gallery connects automatically to preview photos. Tap below to connect now.</string>
+    <string name="photos_camera_empty">No photos on the camera card.</string>
     <string name="photos_empty_hint_unchosen">Pair your Fujifilm camera to sync its location and bring its photos over.</string>
     <string name="chip_card_protected">Card read-only</string>
     <string name="chip_card_delete">Card deletion allowed</string>
@@ -265,6 +271,7 @@
     <string name="empty_action_enable">Turn on camera communication</string>
     <string name="empty_action_stop">Stop the transfer</string>
     <string name="empty_action_import">Connect and import new photos</string>
+    <string name="empty_action_browse">Connect to browse camera photos</string>
     <string name="empty_action_wifi">Try the saved camera Wi-Fi</string>
     <string name="shutter_browse_title">Photo gallery</string>
     <string name="shutter_avail_bluetooth">Needs Bluetooth</string>
@@ -285,10 +292,10 @@
     <string name="chip_studio_protect">Card read-only</string>
     <string name="chip_studio_delete">Card delete on</string>
     <plurals name="gallery_sub_count">
-        <item quantity="one">%d photo on this phone · hold to sync</item>
-        <item quantity="other">%d photos on this phone · hold to sync</item>
+        <item quantity="one">%d photo on phone · tap to browse · hold to sync</item>
+        <item quantity="other">%d photos on phone · tap to browse · hold to sync</item>
     </plurals>
-    <string name="gallery_sub_empty">Browse camera and phone photos · hold to sync</string>
+    <string name="gallery_sub_empty">Tap to connect &amp; browse · hold to sync</string>
     <string name="gallery_enter">Open ›</string>
     <string name="shutter_studio_hint">Tap for one shot\nHold for burst or Bulb</string>
     <string name="dock_sync">Wi-Fi sync</string>
@@ -299,7 +306,7 @@
     <string name="photos_nav_home">Back to home</string>
     <string name="empty_title">No imported photos yet</string>
     <string name="empty_title_camera">%1$s · gallery empty</string>
-    <string name="empty_hint_camera_off">Switch the camera on: it is found automatically and a one-tap import appears here.</string>
+    <string name="empty_hint_camera_off">Switch the camera on: it connects automatically and shows camera photos here.</string>
 
     <!-- v0.5 Pro shutter: self-timer, bulb, timelapse and the ND calculator. -->
     <string name="dock_pro_shutter">Timer / Bulb</string>

@@ -116,6 +116,8 @@ class CameraActivity : ScreenActivity() {
         binding.fastListSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraFastList = checked }
         binding.galleryFirstSwitch.isChecked = prefs.openGalleryFirst
         binding.galleryFirstSwitch.setOnCheckedChangeListener { _, checked -> prefs.openGalleryFirst = checked }
+        binding.galleryAutoConnectSwitch.isChecked = prefs.galleryAutoConnect
+        binding.galleryAutoConnectSwitch.setOnCheckedChangeListener { _, checked -> prefs.galleryAutoConnect = checked }
         binding.cameraDeleteSwitch.isChecked = prefs.cameraDeleteAllowed
         binding.cameraDeleteSwitch.setOnCheckedChangeListener { _, checked -> prefs.cameraDeleteAllowed = checked }
         binding.nearbyScanButton.setOnClickListener {

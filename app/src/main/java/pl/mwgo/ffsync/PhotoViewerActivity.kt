@@ -74,7 +74,13 @@ class PhotoViewerActivity : ScreenActivity() {
     /** Each raw's JPEG of the same shot, by the raw's key: its tile shows that one's small preview. */
     private var siblings: Map<String, CameraPhotos.Photo> = emptyMap()
     private var syncs: List<CameraPhotos.Sync> = emptyList()
+    /** Keys already deleted on this phone, excluded from the "Import N" badge just like [CameraPhotos.importNew]. */
+    private var skippedKeys: Set<String> = emptySet()
     private var syncOnOpen = false
+    /** Auto-connect in fast browse mode once per gallery visit; never loops after a cancel or failure. */
+    private var autoConnectTried = false
+    /** Set when the user explicitly disconnects or cancels; keeps auto-connect quiet until they ask again. */
+    private var userDisconnected = false
     /** Thrown away but still undoable; out of every list meanwhile. */
     private var pendingTrash: CameraPhotos.Photo? = null
     private var undo: Snackbar? = null
@@ -266,7 +272,11 @@ class PhotoViewerActivity : ScreenActivity() {
         // Held open from the shutter window: what is still only on the camera comes down at once.
         if (syncOnOpen) {
             syncOnOpen = false
+            autoConnectTried = true
+            userDisconnected = false
             importRemaining()
+        } else {
+            tryAutoConnect()
         }
     }
 
@@ -317,6 +327,7 @@ class PhotoViewerActivity : ScreenActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (isFinishing) CameraPhotos.closeIfIdle()
         binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.releaseRegion() }
         decoder.shutdownNow()
         exporter.shutdown()
@@ -348,10 +359,11 @@ class PhotoViewerActivity : ScreenActivity() {
             val all = runCatching { CameraPhotos.photos(app) }
                 .onFailure { android.util.Log.w(Prefs.TAG, "Could not list the pictures", it) }.getOrNull()
             val syncs = CameraPhotos.syncs(app)
+            val skipped = runCatching { CameraPhotos.skippedKeys(app) }.getOrDefault(emptySet())
             main.post {
                 listing = false
                 if (isDestroyed) return@post
-                all?.let { show(it, syncs) }
+                all?.let { show(it, syncs, skipped) }
                 if (listAgain) {
                     listAgain = false
                     refresh()
@@ -360,7 +372,11 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    private fun show(all: List<CameraPhotos.Photo>, syncs: List<CameraPhotos.Sync> = this.syncs) {
+    private fun show(
+        all: List<CameraPhotos.Photo>,
+        syncs: List<CameraPhotos.Sync> = this.syncs,
+        skipped: Set<String> = this.skippedKeys,
+    ) {
         // A redraw would take the picture from under the finger, or from the corner over its details.
         if (dragWay != 0 || droppingImage != null || infoImage != null) {
             refreshWaiting = true
@@ -369,6 +385,7 @@ class PhotoViewerActivity : ScreenActivity() {
         refreshWaiting = false
         val current = currentPhoto()?.key
         listed = all
+        skippedKeys = skipped
         val fresh = all.filter { it.key != pendingTrash?.key }
         val offered = PhotoFilter.offered(fresh)
         // A kind no longer on the card leaves nothing to show under its filter.
@@ -417,6 +434,7 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.emptyText.text = note ?: getString(
             when {
                 prefs.cameraAddress.isEmpty() -> R.string.photos_empty_hint_unchosen
+                CameraPhotos.state is CameraPhotos.State.Ready -> R.string.photos_camera_empty
                 nextEmptyAction(prefs) == null -> R.string.empty_hint_camera_off
                 else -> R.string.photos_empty_hint
             },
@@ -454,14 +472,43 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
+    /**
+     * Automatically joins the camera's Wi-Fi in fast browse/thumbnail mode when opening the gallery
+     * (or as soon as Bluetooth comes ready), without bulk-downloading full originals.
+     */
+    private fun tryAutoConnect() {
+        val prefs = Prefs(this)
+        val bleReady = CameraLinkService.instance?.ready == true
+        val savedWifiVisible = !bleReady && FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
+        val sequenceRunning = CameraLinkService.currentSequenceState() is ShutterSequence.State.Running
+        if (!GalleryAutoConnect.shouldConnect(
+                autoConnectEnabled = prefs.galleryAutoConnect,
+                cameraEnabled = prefs.cameraEnabled,
+                cameraConfigured = prefs.cameraAddress.isNotEmpty(),
+                bleReady = bleReady,
+                savedWifiVisible = savedWifiVisible,
+                wifiAlreadyActive = CameraPhotos.active,
+                alreadyTriedThisVisit = autoConnectTried,
+                userDisconnected = userDisconnected,
+                sequenceRunning = sequenceRunning,
+                syncOnOpen = syncOnOpen,
+            )
+        ) return
+        autoConnectTried = true
+        CameraPhotos.connect(this) { refresh() }
+    }
+
     private fun updateCameraLink() {
+        tryAutoConnect()
         val state = CameraPhotos.state
         // On as the camera notification says, though Bluetooth may lag after a session on Wi-Fi.
         linkOn = CameraLinkService.instance?.ready == true || CameraPhotos.active ||
-            (FujifilmCamera.isWatched(this) && FujifilmCamera.isOn(this))
+            (FujifilmCamera.isWatched(this) && FujifilmCamera.isOn(this)) ||
+            (FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this))
 
         val transfer = CameraPhotos.importing?.takeIf { !CameraPhotos.reconnecting }
         val moving = CameraPhotos.progress?.takeIf { !CameraPhotos.reconnecting }
+        val unimported = listed.count { it.handle != null && it.uri == null && it.key !in skippedKeys }
         val label = when {
             CameraPhotos.reconnecting -> getString(R.string.photos_link_reconnecting)
             transfer != null && transfer.second > 1 -> {
@@ -470,6 +517,7 @@ class PhotoViewerActivity : ScreenActivity() {
             }
             moving != null -> CameraTransfer.describeWithEta(moving)
             state is CameraPhotos.State.Busy -> getString(R.string.photos_link_connecting)
+            state is CameraPhotos.State.Ready && unimported > 0 -> getString(R.string.photos_link_import_count, unimported)
             state is CameraPhotos.State.Ready -> getString(R.string.photos_link_connected)
             else -> getString(R.string.photos_link_connect)
         }
@@ -519,16 +567,51 @@ class PhotoViewerActivity : ScreenActivity() {
         pill.cameraLink.visibility = if (pill.cameraLinkProgress.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
     }
 
-    /** Joining brings down everything still only on the camera; leaving stops that. */
+    private fun disconnectWifi(showToast: Boolean = false) {
+        userDisconnected = true
+        if (CameraPhotos.downloading) {
+            CameraPhotos.stopImport()
+        } else {
+            CameraPhotos.close()
+        }
+        if (showToast) {
+            android.widget.Toast.makeText(this, R.string.photos_link_disconnected_toast, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        refresh()
+    }
+
+    /**
+     * Idle/Failed: joins in fast browse mode without forcing a bulk import.
+     * Busy: cancels the connection cleanly.
+     * Ready: imports remaining unimported camera shots (or disconnects when everything is imported;
+     * long-press always disconnects immediately).
+     */
     private fun onLinkPill() {
         val state = CameraPhotos.state
-        val joined = state is CameraPhotos.State.Ready || state is CameraPhotos.State.Busy
+        val unimported = listed.count { it.handle != null && it.uri == null && it.key !in skippedKeys }
         when {
             // Stopped at the end of the chunk being read, then left; a cut mid-transfer upsets the camera.
-            CameraPhotos.downloading -> CameraPhotos.stopImport()
-            // Joined when the viewer opened, with pictures still to bring down: those first.
-            joined && listed.none { it.uri == null } -> CameraPhotos.close()
-            else -> importRemaining()
+            CameraPhotos.downloading -> {
+                userDisconnected = true
+                CameraPhotos.stopImport()
+            }
+            state is CameraPhotos.State.Busy -> {
+                disconnectWifi()
+                return
+            }
+            state is CameraPhotos.State.Ready && unimported > 0 -> {
+                userDisconnected = false
+                importRemaining()
+            }
+            state is CameraPhotos.State.Ready -> {
+                disconnectWifi()
+                return
+            }
+            else -> {
+                userDisconnected = false
+                autoConnectTried = true
+                CameraPhotos.connect(this) { refresh() }
+            }
         }
         refresh()
     }
@@ -541,7 +624,8 @@ class PhotoViewerActivity : ScreenActivity() {
         PAIR(R.string.empty_action_pair, R.drawable.ic_settings),
         ENABLE(R.string.empty_action_enable, R.drawable.ic_stat_camera),
         STOP(R.string.empty_action_stop, R.drawable.ic_stop),
-        IMPORT(R.string.empty_action_import, R.drawable.ic_download),
+        CANCEL(R.string.photos_cancel_connect, R.drawable.ic_stop),
+        BROWSE(R.string.empty_action_browse, R.drawable.ic_wifi),
         WIFI(R.string.empty_action_wifi, R.drawable.ic_wifi),
     }
 
@@ -585,7 +669,9 @@ class PhotoViewerActivity : ScreenActivity() {
         prefs.cameraAddress.isEmpty() -> EmptyAction.PAIR
         !prefs.cameraEnabled -> EmptyAction.ENABLE
         CameraPhotos.downloading -> EmptyAction.STOP
-        CameraPhotos.reachable || CameraLinkService.instance?.ready == true -> EmptyAction.IMPORT
+        CameraPhotos.state is CameraPhotos.State.Busy -> EmptyAction.CANCEL
+        CameraPhotos.state is CameraPhotos.State.Ready -> null
+        CameraPhotos.reachable || CameraLinkService.instance?.ready == true -> EmptyAction.BROWSE
         prefs.cameraWifi.isNotEmpty() -> EmptyAction.WIFI
         else -> null
     }
@@ -596,11 +682,22 @@ class PhotoViewerActivity : ScreenActivity() {
             EmptyAction.ENABLE -> {
                 Prefs(this).cameraEnabled = true
                 FujifilmCamera.watch(this)
+                userDisconnected = false
                 updateCameraLink()
             }
-            EmptyAction.STOP -> CameraPhotos.stopImport()
-            EmptyAction.IMPORT -> importRemaining()
-            EmptyAction.WIFI -> CameraPhotos.connect(this) { refresh() }
+            EmptyAction.STOP -> {
+                userDisconnected = true
+                CameraPhotos.stopImport()
+            }
+            EmptyAction.CANCEL -> {
+                disconnectWifi()
+                return
+            }
+            EmptyAction.BROWSE, EmptyAction.WIFI -> {
+                userDisconnected = false
+                autoConnectTried = true
+                CameraPhotos.connect(this) { refresh() }
+            }
             null -> return
         }
         refresh()
@@ -671,8 +768,9 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    /** Back to the home screen: opened from it, it is still there underneath. */
+    /** Back to the home screen: releases idle Wi-Fi immediately so Remote Shutter re-arms fast. */
     private fun openHome() {
+        CameraPhotos.closeIfIdle()
         if (home) {
             startActivity(android.content.Intent(this, ShutterActivity::class.java).putExtra(ShutterActivity.EXTRA_SHUTTER, true))
         } else {
@@ -689,7 +787,15 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.viewerDelete.setOnClickListener { deleteCurrent() }
         binding.navBack.setOnClickListener { openHome() }
         binding.navSettings.setOnClickListener { openSettings() }
-        listOf(binding.gridLink, binding.cameraLinkBox).forEach { pill -> pill.root.setOnClickListener { onLinkPill() } }
+        listOf(binding.gridLink, binding.cameraLinkBox).forEach { pill ->
+            pill.root.setOnClickListener { onLinkPill() }
+            pill.root.setOnLongClickListener { view ->
+                if (!CameraPhotos.active) return@setOnLongClickListener false
+                view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                disconnectWifi(showToast = true)
+                true
+            }
+        }
         binding.emptyPrimaryAction.setOnClickListener { runEmptyAction() }
         binding.emptyFooter.text = getString(R.string.app_version, BuildConfig.VERSION_NAME)
     }

@@ -161,4 +161,55 @@ class CameraDiscoveryTest {
     }
 
     // endregion
+
+    // region GalleryAutoConnect
+
+    private fun shouldGalleryConnect(
+        autoConnectEnabled: Boolean = true,
+        cameraEnabled: Boolean = true,
+        cameraConfigured: Boolean = true,
+        bleReady: Boolean = true,
+        savedWifiVisible: Boolean = false,
+        wifiAlreadyActive: Boolean = false,
+        alreadyTriedThisVisit: Boolean = false,
+        userDisconnected: Boolean = false,
+        sequenceRunning: Boolean = false,
+        syncOnOpen: Boolean = false,
+    ) = GalleryAutoConnect.shouldConnect(
+        autoConnectEnabled = autoConnectEnabled,
+        cameraEnabled = cameraEnabled,
+        cameraConfigured = cameraConfigured,
+        bleReady = bleReady,
+        savedWifiVisible = savedWifiVisible,
+        wifiAlreadyActive = wifiAlreadyActive,
+        alreadyTriedThisVisit = alreadyTriedThisVisit,
+        userDisconnected = userDisconnected,
+        sequenceRunning = sequenceRunning,
+        syncOnOpen = syncOnOpen,
+    )
+
+    @Test
+    fun `gallery auto-connects when ble is ready or saved wifi is visible`() {
+        assertTrue(shouldGalleryConnect(bleReady = true, savedWifiVisible = false))
+        assertTrue(shouldGalleryConnect(bleReady = false, savedWifiVisible = true))
+        assertFalse(shouldGalleryConnect(bleReady = false, savedWifiVisible = false))
+    }
+
+    @Test
+    fun `gallery auto-connect respects setting, camera state, and active shutter sequence`() {
+        assertFalse(shouldGalleryConnect(autoConnectEnabled = false))
+        assertFalse(shouldGalleryConnect(cameraEnabled = false))
+        assertFalse(shouldGalleryConnect(cameraConfigured = false))
+        assertFalse(shouldGalleryConnect(sequenceRunning = true))
+    }
+
+    @Test
+    fun `gallery auto-connect never loops after one try, manual disconnect, active wifi, or sync-on-open`() {
+        assertFalse(shouldGalleryConnect(wifiAlreadyActive = true))
+        assertFalse(shouldGalleryConnect(alreadyTriedThisVisit = true))
+        assertFalse(shouldGalleryConnect(userDisconnected = true))
+        assertFalse(shouldGalleryConnect(syncOnOpen = true))
+    }
+
+    // endregion
 }

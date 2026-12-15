@@ -22,7 +22,7 @@ object NearbyDiscovery {
     private val order: Comparator<DiscoveredDevice> =
         compareByDescending<DiscoveredDevice> { it.isCamera }
             .thenByDescending { it.rssi }
-            .thenBy { it.name?.trim()?.lowercase().orEmpty().ifEmpty { "￿" } }
+            .thenBy { it.name?.trim()?.lowercase().orEmpty().ifEmpty { "" } }
             .thenBy { it.address.uppercase() }
 
     /**
@@ -56,6 +56,37 @@ object NearbyDiscovery {
     }
 
     fun formatRssi(rssi: Int): String = "$rssi dBm"
+}
+
+/**
+ * Decides whether entering the gallery should automatically join the camera's
+ * Wi-Fi in fast browse/thumbnail mode (listing + lightweight EXIF previews,
+ * without bulk-downloading full originals). Pure Kotlin so every guard is
+ * unit-tested on the JVM.
+ */
+object GalleryAutoConnect {
+
+    fun shouldConnect(
+        autoConnectEnabled: Boolean,
+        cameraEnabled: Boolean,
+        cameraConfigured: Boolean,
+        bleReady: Boolean,
+        savedWifiVisible: Boolean,
+        wifiAlreadyActive: Boolean,
+        alreadyTriedThisVisit: Boolean,
+        userDisconnected: Boolean,
+        sequenceRunning: Boolean,
+        syncOnOpen: Boolean,
+    ): Boolean =
+        autoConnectEnabled &&
+            cameraEnabled &&
+            cameraConfigured &&
+            (bleReady || savedWifiVisible) &&
+            !wifiAlreadyActive &&
+            !alreadyTriedThisVisit &&
+            !userDisconnected &&
+            !sequenceRunning &&
+            !syncOnOpen
 }
 
 /**

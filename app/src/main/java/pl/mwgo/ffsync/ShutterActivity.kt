@@ -104,9 +104,10 @@ class ShutterActivity : ScreenActivity() {
         binding.hero.root.setOnClickListener { openTelemetry() }
         // While on the camera's Wi-Fi it leaves it, stopping an import first.
         binding.bottomDock.dockSync.setOnClickListener {
+            val wifiReachable = FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
             when {
                 CameraPhotos.active -> disconnect()
-                CameraLinkService.instance?.ready == true -> withMediaRead { importNew() }
+                CameraLinkService.instance?.ready == true || wifiReachable -> withMediaRead { importNew() }
                 else -> Toast.makeText(this, R.string.dock_sync_offline, Toast.LENGTH_LONG).show()
             }
         }
@@ -431,14 +432,14 @@ class ShutterActivity : ScreenActivity() {
 
         val photos = CameraPhotos.state
         val busy = transferBusy()
+        val wifiReachable = FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
         // Offline the dock's import only explains itself when tapped.
-        binding.bottomDock.dockSync.alpha = if (ready || joined) 1f else DOCK_OFFLINE_ALPHA
+        binding.bottomDock.dockSync.alpha = if (ready || joined || wifiReachable) 1f else DOCK_OFFLINE_ALPHA
         showTransfer()
 
         val hero = binding.hero
         // Offered while the camera's Wi-Fi is in range and Bluetooth does not reach it.
-        val offerWifi = !ready && photos !is CameraPhotos.State.Ready && !busy &&
-            FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
+        val offerWifi = !ready && photos !is CameraPhotos.State.Ready && !busy && wifiReachable
         hero.cameraWifiButton.visibility = if (offerWifi) View.VISIBLE else View.GONE
         binding.header.statusDot.backgroundTintList =
             ContextCompat.getColorStateList(this, CameraStatus.current(this, prefs).color)

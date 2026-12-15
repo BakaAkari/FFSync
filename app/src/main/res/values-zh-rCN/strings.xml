@@ -190,6 +190,8 @@
     <string name="photos_selection_stop">停止下载所选照片</string>
     <string name="camera_gallery_first_switch">启动时直接进入相册</string>
     <string name="camera_gallery_first_explanation">打开应用直接显示照片网格；相册顶栏左侧返回键可回到主页。</string>
+    <string name="camera_gallery_auto_connect_switch">进入相册时自动连接相机</string>
+    <string name="camera_gallery_auto_connect_explanation">打开照片相册时自动连接相机 Wi-Fi 并快速加载缩略图，无需再手动点连接，也不会自动下载完整原图。返回主页后立即释放 Wi-Fi。</string>
     <string name="camera_delete_switch">允许同步删除相机存储卡照片</string>
     <string name="camera_delete_explanation">默认关闭以保护相机存储卡原片：在相册删除照片时仅移入手机回收站。开启后才会同时从相机存储卡永久删除。</string>
     <string name="photos_nav_shutter">遥控快门</string>
@@ -204,6 +206,9 @@
     <string name="photos_link_connecting">连接中…</string>
     <string name="photos_link_connected">已连接</string>
     <string name="photos_link_reconnecting">重连中…</string>
+    <string name="photos_link_import_count">导入 %1$d 张</string>
+    <string name="photos_link_disconnected_toast">已断开相机 Wi-Fi</string>
+    <string name="photos_cancel_connect">取消连接</string>
     <string name="photos_full_download">下载原图</string>
     <string name="photos_full_download_size">下载原图 · %1$s</string>
     <string name="photos_full_downloading">原图 · %1$s</string>
@@ -250,7 +255,8 @@
     <string name="status_searching">正在搜索</string>
     <string name="camera_state_searching">正在搜索相机…</string>
     <string name="studio_detail_searching">正在主动扫描附近蓝牙，开机即自动连接</string>
-    <string name="photos_empty_hint">开启相机后蓝牙自动保持定位同步；点击下方可一键连接相机 Wi-Fi 导图。</string>
+    <string name="photos_empty_hint">相机开机时进入相册会自动直连并快速预览照片；也可点击下方立即连接浏览。</string>
+    <string name="photos_camera_empty">相机存储卡上暂无照片。</string>
     <string name="photos_empty_hint_unchosen">配对富士相机后，即可同步定位并导入相机里的照片。</string>
     <string name="chip_card_protected">存储卡只读保护</string>
     <string name="chip_card_delete">允许删卡</string>
@@ -259,6 +265,7 @@
     <string name="empty_action_enable">开启相机通信</string>
     <string name="empty_action_stop">停止传输</string>
     <string name="empty_action_import">连接相机并导入新照片</string>
+    <string name="empty_action_browse">连接相机浏览照片</string>
     <string name="empty_action_wifi">尝试连接已保存的相机 Wi-Fi</string>
     <string name="shutter_browse_title">照片相册</string>
     <string name="shutter_avail_bluetooth">需蓝牙连接</string>
@@ -275,9 +282,9 @@
     <string name="chip_studio_protect">卡只读</string>
     <string name="chip_studio_delete">可删卡</string>
     <plurals name="gallery_sub_count">
-        <item quantity="other">本机已存 %d 张 · 长按直连同步</item>
+        <item quantity="other">本机 %d 张 · 点按直连浏览 · 长按导入</item>
     </plurals>
-    <string name="gallery_sub_empty">浏览相机与本机照片 · 长按直接同步</string>
+    <string name="gallery_sub_empty">点按直连浏览相机照片 · 长按直接导入</string>
     <string name="gallery_enter">进入 ›</string>
     <string name="shutter_studio_hint">轻点拍摄一张\n按住可连拍或 B 门</string>
     <string name="dock_sync">Wi-Fi 导图</string>
@@ -287,7 +294,7 @@
     <string name="photos_nav_home">返回主页</string>
     <string name="empty_title">尚无已导入照片</string>
     <string name="empty_title_camera">%1$s 相册为空</string>
-    <string name="empty_hint_camera_off">开启相机电源后将自动发现并显示一键导入。</string>
+    <string name="empty_hint_camera_off">开启相机电源后将自动发现并直连显示相机里的照片。</string>
 
     <!-- v0.5 专业快门：定时自拍、B 门、延时摄影与 ND 换算。 -->
     <string name="dock_pro_shutter">定时 / B 门</string>
